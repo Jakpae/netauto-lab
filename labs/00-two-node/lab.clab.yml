@@ -1,0 +1,16 @@
+# 0주차: 라우터 2대를 eth1로 연결하고 ping 확인
+name: two-node
+
+topology:
+  nodes:
+    r1:
+      kind: frr
+      image: quay.io/frrouting/frr:containerlab-10.7.1
+      startup-config: r1/frr.conf
+    r2:
+      kind: frr
+      image: quay.io/frrouting/frr:containerlab-10.7.1
+      startup-config: r2/frr.conf
+
+  links:
+    - endpoints: ["r1:eth1", "r2:eth1"]

@@ -1,0 +1,9 @@
+# Containerlab이 만드는 랩 폴더
+clab-*/
+.*.clab.yml.bak
+# 라이선스 이미지는 저장소에 넣지 않음
+*.tar
+*.tar.xz
+# Ansible 백업·임시 파일
+ansible/backups/
+*.retry
