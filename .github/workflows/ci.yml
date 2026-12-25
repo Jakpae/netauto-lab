@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: YAML 문법
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx run yamllint --strict .
+
+  two-node:
+    name: 2노드 랩 배포와 ping
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLAB_VERSION: 0.83.0
+    steps:
+      - uses: actions/checkout@v7
+      - name: Containerlab 설치
+        run: bash -c "$(curl -fsSL https://get.containerlab.dev)" -- -v "$CLAB_VERSION"
+      - run: make lab
+      - name: ping (라우터가 켜질 때까지 최대 10번)
+        run: |
+          for _ in $(seq 10); do
+            make ping && exit 0
+            sleep 3
+          done
+          exit 1
+      - name: 실패하면 상태 남기기
+        if: failure()
+        run: |
+          docker ps -a
+          make status
