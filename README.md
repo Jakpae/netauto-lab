@@ -62,7 +62,7 @@
 
 | 주차 | 기간 | 주제 | 폴더 | 상태 |
 |:---:|---|---|---|:---:|
-| 0 | 12/24~12/29 | 설치, 2노드 랩 | [labs/00-two-node](labs/00-two-node) | 🔄 |
+| 0 | 12/24~12/29 | 설치, 2노드 랩 | [labs/00-two-node](labs/00-two-node) | ✅ |
 | 1 | 1/4~1/10 | 기본 토폴로지, 정적 라우팅 | [labs/01-basic](labs/01-basic) | ⬜ |
 | 2 | 1/11~1/17 | VLAN, 트렁크, SVI, STP | [labs/02-vlan](labs/02-vlan) | ⬜ |
 | 3 | 1/18~1/24 | OSPF 단일·다중 영역 | [labs/03-ospf](labs/03-ospf) | ⬜ |
