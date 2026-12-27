@@ -30,6 +30,15 @@ ansible-galaxy collection install -r ansible/requirements.yml
 - 설치를 확인하려면 `make lint`를 실행한다.
 - 장비를 다루는 방법은 [ansible/README.md](../ansible/README.md)에 있다.
 
+## 단계별 랩 시험에 필요한 것
+
+`make test LAB=02-vlan`은 802.1Q 태그를 확인하려고 리눅스 호스트의 `tcpdump`를 비밀번호 없는
+`sudo`로 실행한다. 없으면 설치한다.
+
+```bash
+sudo apt install -y tcpdump
+```
+
 ## 맥북에어 M1 (보조)
 
 - OrbStack 같은 도구로 arm64 리눅스 VM을 만들고 그 안에 Containerlab을 설치한다.

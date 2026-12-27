@@ -10,18 +10,35 @@
 - name: 스위치 확인 (STP, VLAN)
   hosts: switches
   gather_facts: false
+  vars:
+    links: "{{ stp_raw.stdout | from_json | selectattr('ifname', 'defined') }}"
+    br: >-
+      {{ links | selectattr('ifname', 'equalto', bridge.name)
+         | map(attribute='linkinfo.info_data') | first | default({}) }}
+    ports: >-
+      {{ links | selectattr('master', 'defined') | selectattr('master', 'equalto', bridge.name) }}
+    blocked: >-
+      {{ ports | rejectattr('linkinfo.info_slave_data.state', 'equalto', 'forwarding')
+         | map(attribute='ifname') | sort }}
+    # 우선순위 값이 가장 작은 스위치가 루트가 되어야 한다
+    root_name: >-
+      {{ groups['switches'] | map('extract', hostvars) | sort(attribute='bridge.priority')
+         | map(attribute='inventory_hostname') | first }}
+    is_root: "{{ br.root_id is defined and br.root_id == br.bridge_id }}"
   tasks:
     - name: 문제 목록 비우기
       ansible.builtin.set_fact:
         problems: []
 
-    # 듣기(listening), 배우기(learning)는 STP가 아직 계산 중이라는 뜻이다
+    # STP는 설정이 바뀐 뒤에도 한동안 옛 결과를 그대로 보여 준다(최대 20초 + 30초).
+    # 그래서 듣기(listening), 배우기(learning)가 끝나고 기대한 모양이 될 때까지 기다린다.
     - name: STP 상태 읽기 (자리 잡을 때까지 기다림)
       ansible.builtin.command: ip -d -j link show
       register: stp_raw
       until: >-
-        stp_raw.stdout | from_json | selectattr('linkinfo.info_slave_data.state', 'defined')
-        | selectattr('linkinfo.info_slave_data.state', 'in', ['listening', 'learning'])
+        is_root == (inventory_hostname == root_name)
+        and blocked == bridge.blocked_ports | sort
+        and ports | selectattr('linkinfo.info_slave_data.state', 'in', ['listening', 'learning'])
         | list | length == 0
       retries: 20
       delay: 3
@@ -29,20 +46,6 @@
       failed_when: false
 
     - name: STP 루트 브리지와 막힌 포트가 맞는가
-      vars:
-        links: "{{ stp_raw.stdout | from_json | selectattr('ifname', 'defined') }}"
-        br: >-
-          {{ links | selectattr('ifname', 'equalto', bridge.name)
-             | map(attribute='linkinfo.info_data') | first | default({}) }}
-        blocked: >-
-          {{ links | selectattr('master', 'defined') | selectattr('master', 'equalto', bridge.name)
-             | rejectattr('linkinfo.info_slave_data.state', 'equalto', 'forwarding')
-             | map(attribute='ifname') | sort }}
-        # 우선순위 값이 가장 작은 스위치가 루트가 되어야 한다
-        root_name: >-
-          {{ groups['switches'] | map('extract', hostvars) | sort(attribute='bridge.priority')
-             | map(attribute='inventory_hostname') | first }}
-        is_root: "{{ br.root_id is defined and br.root_id == br.bridge_id }}"
       ansible.builtin.set_fact:
         problems: "{{ problems + [inventory_hostname ~ ' STP: ' ~ item.msg] }}"
       when: not item.ok
@@ -122,7 +125,7 @@
     - name: OSPF 이웃이 모두 FULL인가
       vars:
         found: "{{ (ospf_raw.stdout | from_json).neighbors | default({}) }}"
-        state: "{{ found[item].0.nbrState if item in found else '없음' }}"
+        state: "{{ (found.get(item | default('')) | default([{}])).0.nbrState | default('없음') }}"
       ansible.builtin.set_fact:
         problems: >-
           {{ problems + [inventory_hostname ~ ' OSPF: 이웃 ' ~ item
@@ -147,7 +150,7 @@
     - name: BGP 이웃이 모두 Established인가
       vars:
         peers: "{{ (bgp_raw.stdout | from_json).peers | default({}) }}"
-        state: "{{ peers[item.address].state if item.address in peers else '없음' }}"
+        state: "{{ (peers.get(item.address | default('')) | default({})).state | default('없음') }}"
       ansible.builtin.set_fact:
         problems: >-
           {{ problems + [inventory_hostname ~ ' BGP: 이웃 ' ~ item.name ~ '(' ~ item.address
@@ -174,7 +177,7 @@
       loop_control:
         label: "{{ item.name }} {{ item.prefix }}"
 
-    - name: prepend 결과 모으기
+    - name: Prepend 결과 모으기
       vars:
         got: >-
           {{ (item.stdout | from_json).paths | default([])
@@ -220,7 +223,7 @@
       failed_when: false
       loop: "{{ groups['pcs'] | difference([inventory_hostname]) }}"
 
-    - name: ping 결과 모으기
+    - name: Ping 결과 모으기
       ansible.builtin.set_fact:
         problems: "{{ problems + [inventory_hostname ~ ' ping: ' ~ item.item ~ '에 닿지 않는다'] }}"
       when: item.rc != 0
@@ -261,8 +264,9 @@
       loop_control:
         label: "{{ item.item.to }}"
 
+# 장비가 아니라 Ansible을 돌리는 쪽(localhost)에서 한 번만 모아 본다
 - name: 결과
-  hosts: lab
+  hosts: localhost
   gather_facts: false
   tasks:
     - name: 틀린 것이 하나도 없는가
@@ -274,4 +278,3 @@
         that: all_problems | length == 0
         fail_msg: "{{ all_problems }}"
         success_msg: "모두 정상"
-      run_once: true

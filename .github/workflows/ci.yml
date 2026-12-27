@@ -72,6 +72,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Containerlab 설치
         run: bash -c "$(curl -fsSL https://get.containerlab.dev)" -- -v "$CLAB_VERSION"
+      # 02-vlan의 test.sh는 트렁크의 802.1Q 태그를 호스트의 tcpdump로 확인한다
+      - name: tcpdump 설치
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tcpdump
       - run: make lab LAB="$LAB"
       - run: make test LAB="$LAB"
       - name: 실패하면 상태 남기기
