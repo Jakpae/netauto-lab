@@ -264,7 +264,7 @@ python3 probe/plot.py probe/data/measurements.csv --output-dir probe/output
 - **macOS 실기 미확인:** 이 문서 작성 시점에 macOS 실기 시험은 하지 못했다. Linux 컨테이너와 모의 출력 단위 시험으로 동작을 확인했다.
 - **macOS 무선 혼잡 정보 한계:** macOS에서는 비권한 기본 명령(`system_profiler SPAirPortDataType`) 출력에 BSS Load(채널 사용률·접속 기기 수)와 절전 상태가 없으므로 `channel_util_pct`, `ap_station_count`, `wifi_power_save`는 빈칸으로 둔다.
 - **실제 무선 장비 미확인:** 라즈베리 파이나 노트북 등 실제 무선 장비에서는 아직 실행해 확인하지 못했다. `iw` 공식 소스(`scan.c`, `survey.c`, `ps.c`)와 공식 문서 형식에 맞춘 모의 출력 단위 시험 및 무선 장치 없는 Docker 컨테이너로만 확인했다.
-- **BSS Load와 `scan dump` 한계:** AP가 BSS Load를 알리지 않거나, 드라이버의 `scan dump` 결과가 오래되었거나(60초 초과), 권한이 없으면 `channel_util_pct`, `ap_station_count`는 빈칸으로 남는다. 새 스캔은 채널을 옮겨 다녀 ping을 느리게 할 수 있어 BSS Load용으로 강제하지 않으며, 예비 주변 AP 수 확인용 `iw ... scan`도 ping이 모두 끝난 뒤에만(권한이 있을 때만) 시도한다.
+- **BSS Load와 `scan dump` 한계:** AP가 BSS Load를 알리지 않거나, 드라이버의 `scan dump` 결과가 오래되었거나(60초 초과), 권한이 없으면 `channel_util_pct`, `ap_station_count`는 빈칸으로 남는다. NetworkManager를 쓰면 `nmcli`가 필요할 때 새로 스캔하므로 그 뒤에 `scan dump`를 읽는다. `systemd` 서비스로 돌릴 때는 `nmcli`에 스캔 권한이 없을 수 있으니, 첫 측정에서 두 열이 채워지는지 확인한다. 새 스캔은 채널을 옮겨 다녀 ping을 느리게 할 수 있어 ping이 끝난 뒤에만 하고, 예비 주변 AP 수 확인용 `iw ... scan`도 ping이 모두 끝난 뒤에만(권한이 있을 때만) 시도한다.
 - **잡음 값 미지원:** 무선 드라이버가 `survey dump`의 `[in use]` 채널 잡음(`noise`)을 지원하지 않거나 `0`, `-256` 같은 잘못된 값을 주면 `noise_dbm`과 `snr_db`는 빈칸으로 남는다.
 - **Linux 컨테이너 환경:** 일반 Docker 컨테이너는 무선 장치가 없으므로 무선 관련 열(`rssi_dbm`, `wifi_channel`, `bssid_hash`, `nearby_ap_count`, `noise_dbm`, `snr_db`, `channel_util_pct`, `ap_station_count`, `wifi_power_save`)은 빈칸으로 기록된다.
 - **예시 데이터:** `probe/examples/virtual_sample.csv`는 코드 검증과 사용 예시를 위해 만든 **가상 데이터**다. 실제 도서관 상태에 대한 근거로 쓰지 않는다.

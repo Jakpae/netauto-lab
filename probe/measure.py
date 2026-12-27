@@ -949,6 +949,16 @@ def collect_wifi_info(
             except (OSError, subprocess.SubprocessError):
                 pass
 
+            # 주변 AP 개수: SSID를 아예 요청하지 않고 BSSID 줄 수만 센다.
+            # nmcli는 마지막 스캔이 30초를 넘으면 새로 스캔한다. 측정 간격이 길어도 아래 scan dump가
+            # 오래된 값이 되지 않도록 먼저 실행한다. ping은 이미 끝난 뒤다.
+            try:
+                proc = run_cmd(["nmcli", "-t", "-f", "BSSID", "dev", "wifi", "list"], 8.0)
+                if proc.returncode == 0:
+                    nearby_count = count_linux_nmcli_aps(proc.stdout)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
             # BSS Load는 저장된 scan dump에서 -- associated 블록만 메모리에서 읽는다.
             # 새 active scan은 채널을 옮겨 다녀 ping에 영향을 줄 수 있으므로 BSS Load용으로 강제하지 않는다.
             scan_dump_stdout = ""
@@ -960,14 +970,6 @@ def collect_wifi_info(
                         scan_dump_stdout,
                         boottime_sec=_current_boottime_sec(),
                     )
-            except (OSError, subprocess.SubprocessError):
-                pass
-
-            # 주변 AP 개수: SSID를 아예 요청하지 않고 BSSID 줄 수만 센다.
-            try:
-                proc = run_cmd(["nmcli", "-t", "-f", "BSSID", "dev", "wifi", "list"], 8.0)
-                if proc.returncode == 0:
-                    nearby_count = count_linux_nmcli_aps(proc.stdout)
             except (OSError, subprocess.SubprocessError):
                 pass
 
@@ -1336,6 +1338,8 @@ def upgrade_csv_header(csv_path: Path) -> Path:
                     writer.writerow({col: old_row.get(col, "") for col in CSV_COLUMNS})
                 tmp.flush()
                 os.fsync(tmp.fileno())
+        # 임시 파일은 만든 사람만 읽을 수 있으므로 원래 파일의 권한을 되돌린다.
+        shutil.copymode(csv_path, tmp_path)
         os.replace(tmp_path, csv_path)
         tmp_path = None
     finally:

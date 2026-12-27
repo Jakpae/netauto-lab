@@ -711,6 +711,7 @@ def test_scan_runs_after_ping_and_bss_load_uses_only_scan_dump() -> None:
             events.append("scan_dump")
             return _completed(LINUX_IW_SCAN_OUTPUT)
         if cmd[0] == "nmcli":
+            events.append("nmcli")
             return _completed(LINUX_NMCLI_BSSID_OUTPUT)
         if joined == "iw dev wlan0 scan":
             events.append("active_scan")
@@ -723,7 +724,8 @@ def test_scan_runs_after_ping_and_bss_load_uses_only_scan_dump() -> None:
         dns_resolver=lambda host, port: [(0, 0, 0, "", ("192.0.2.10", 0))],
         portal_opener=_FakeOpener(_FakeResponse(204)),  # type: ignore[arg-type]
     )
-    assert events.index("ping") < events.index("scan_dump")
+    # nmcli가 새로 스캔한 뒤에 읽어야 BSS Load가 오래된 값이 되지 않는다.
+    assert events.index("ping") < events.index("nmcli") < events.index("scan_dump")
     assert "active_scan" not in events
 
 
