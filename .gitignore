@@ -12,3 +12,6 @@ probe/data/
 probe/output/
 probe/*.csv
 probe/*.png
+# Python 임시 파일
+__pycache__/
+.pytest_cache/
