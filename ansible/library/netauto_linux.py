@@ -5,9 +5,11 @@
 다른 부분만 고친다. 고칠 것이 없으면 명령을 하나도 실행하지 않으므로
 changed=0이 된다. 원하는 상태에 없는 주소, 경로, VLAN은 지운다.
 
-관리망 인터페이스 eth0의 주소는 Containerlab 것이므로 건드리지 않는다.
+관리망 인터페이스 eth0은 Containerlab 것이므로 기본 경로만 지우고 나머지는 두고,
+주소는 건드리지 않는다.
 IPv4만 다룬다.
 """
+import ipaddress
 import json
 
 from ansible.module_utils.basic import AnsibleModule
@@ -24,7 +26,7 @@ options:
     elements: dict
     default: []
   bridge:
-    description: VLAN 브리지 (name, priority, ports). 스위치가 아니면 비워 둔다.
+    description: VLAN 브리지 (name, priority, ports[name, access, trunk, cost]). 스위치가 아니면 비워 둔다.
     type: dict
     default: {}
   routes:
@@ -112,6 +114,7 @@ def sync_links(lin, interfaces, bridge):
                 kind(link) == "vlan"
                 and link.get("link") == want["parent"]
                 and info(link).get("id") == int(want["id"])
+                and info(link).get("protocol") == "802.1Q"
             ):
                 continue
         elif name == bridge.get("name") and kind(link) == "bridge":
@@ -123,7 +126,7 @@ def sync_links(lin, interfaces, bridge):
         if name not in links or name_deleted(lin, name):
             lin.do(
                 "ip", "link", "add", "link", want["parent"],
-                "name", name, "type", "vlan", "id", want["id"],
+                "name", name, "type", "vlan", "protocol", "802.1Q", "id", want["id"],
             )
     if bridge and bridge["name"] not in links:
         lin.do("ip", "link", "add", "name", bridge["name"], "type", "bridge")
@@ -163,9 +166,10 @@ def sync_bridge(lin, bridge):
             lin.do("ip", "link", "set", "dev", port, "master", name)
 
     links = lin.links()
-    for port in ports:
+    for port, p in ports.items():
         have = links.get(port, {}).get("linkinfo", {}).get("info_slave_data", {})
-        for key, value in PORT_STP.items():
+        # 비용을 적어 두면 포트를 붙인 순서와 상관없이 STP가 같은 포트를 막는다
+        for key, value in dict(PORT_STP, cost=int(p.get("cost", PORT_STP["cost"]))).items():
             if have.get(key) != value:
                 lin.do("ip", "link", "set", "dev", port, "type", "bridge_slave", key, value)
 
@@ -209,22 +213,42 @@ def sync_up(lin, interfaces, bridge):
             lin.do("tc", "qdisc", "del", "dev", q["dev"], "root")
 
 
-def sync_addresses(lin, interfaces):
-    want = {i["name"]: list(i.get("addresses") or []) for i in interfaces}
+def read_addresses(lin):
+    """{인터페이스: 주소 목록}. secondary 주소를 앞에 둔다."""
     have = {}
     for link in lin.read("ip", "-4", "-j", "addr", "show"):
         if link.get("ifname"):
-            have[link["ifname"]] = [
-                "%s/%s" % (a["local"], a["prefixlen"])
-                for a in link.get("addr_info", [])
-                if a.get("scope") == "global"
-            ]
+            found = [a for a in link.get("addr_info", []) if a.get("scope") == "global"]
+            found.sort(key=lambda a: not a.get("secondary"))
+            have[link["ifname"]] = ["%s/%s" % (a["local"], a["prefixlen"]) for a in found]
+    return have
+
+
+def subnet(address):
+    return ipaddress.ip_interface(u"%s" % address).network
+
+
+def sync_addresses(lin, interfaces):
+    want = {i["name"]: list(i.get("addresses") or []) for i in interfaces}
+    have = read_addresses(lin)
+    deleted = set()
+    # secondary부터 지워야 primary와 함께 이미 사라진 주소를 또 지우지 않는다
     for name, addresses in have.items():
         if name == MGMT:
             continue
         for a in addresses:
             if a not in want.get(name, []):
                 lin.do("ip", "addr", "del", a, "dev", name)
+                deleted.add((name, subnet(a)))
+    # primary를 지우면 같은 대역의 secondary(원하는 주소일 수 있다)도 사라진다.
+    # 그래서 다시 읽는다. check 모드는 지우지 않으므로 사라진다고 치고 계산한다.
+    if not lin.module.check_mode:
+        have = read_addresses(lin)
+    else:
+        have = {
+            name: [a for a in addresses if (name, subnet(a)) not in deleted]
+            for name, addresses in have.items()
+        }
     for name, addresses in want.items():
         for a in addresses:
             if a not in have.get(name, []):
@@ -237,7 +261,11 @@ def sync_routes(lin, routes):
     seen = set()
     for r in lin.read("ip", "-4", "-N", "-d", "-j", "route", "show"):
         # 3은 boot(ip route add의 기본값, 도커의 기본 경로도 이것), 4는 static
-        if str(r.get("protocol", "3")) not in ("3", "4"):
+        proto = str(r.get("protocol", "3"))
+        if proto not in ("3", "4"):
+            continue
+        # 관리망으로 가는 경로는 기본 경로만 지운다
+        if r.get("dev") == MGMT and r["dst"] != "default":
             continue
         key = (r["dst"], r.get("gateway"))
         if key in want and r.get("dev") != MGMT and "metric" not in r:
@@ -247,13 +275,18 @@ def sync_routes(lin, routes):
         # -N이면 종류도 번호로 나온다. 1은 보통 경로(unicast)다.
         if str(r.get("type", "1")) not in ("1", "unicast"):
             cmd.append(r["type"])
-        cmd.append(r["dst"])
-        if r.get("gateway"):
-            cmd += ["via", r["gateway"]]
-        if r.get("dev"):
-            cmd += ["dev", r["dev"]]
+        # 종류(proto), metric, 다음 홉까지 적어야 옆의 다른 경로가 지워지지 않는다
+        cmd += [r["dst"], "proto", proto]
         if "metric" in r:
             cmd += ["metric", r["metric"]]
+        # 다음 홉이 여러 개(ECMP)면 nexthops에 들어 있다
+        for hop in r.get("nexthops") or [r]:
+            if "nexthops" in r:
+                cmd.append("nexthop")
+            if hop.get("gateway"):
+                cmd += ["via", hop["gateway"]]
+            if hop.get("dev"):
+                cmd += ["dev", hop["dev"]]
         lin.do(*cmd)
     for dest, via in sorted(want - seen):
         lin.do("ip", "route", "add", dest, "via", via)

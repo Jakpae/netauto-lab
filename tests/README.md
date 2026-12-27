@@ -8,6 +8,8 @@
 | 최종 망 | `make up` → `make deploy` → `make verify` | [ansible/playbooks/verify.yml](../ansible/playbooks/verify.yml) |
 
 둘 다 하나라도 틀리면 0이 아닌 값으로 끝난다. 그래서 CI가 실패를 알 수 있다.
+`verify`는 동작(이웃, ping, 경로)뿐 아니라 장비 설정이 `host_vars`와 같은지도 본다. 그래서
+아직 통신에 영향이 없는 변경(예: OSPF hello 간격)도 바로 실패한다.
 `verify`가 확인하는 항목은 [ansible/README.md](../ansible/README.md)에 있다.
 
 ## CI

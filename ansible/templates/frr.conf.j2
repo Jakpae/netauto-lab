@@ -15,6 +15,9 @@ interface {{ i.name }}
  ip address {{ a }}
 {% endfor %}
 {% if i.ospf is defined %}
+{% if i.ospf.network is defined %}
+ ip ospf network {{ i.ospf.network }}
+{% endif %}
  ip ospf area {{ i.ospf.area }}
 {% if i.ospf.passive | default(false) %}
  ip ospf passive

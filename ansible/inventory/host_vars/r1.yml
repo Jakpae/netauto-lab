@@ -9,6 +9,8 @@ interfaces:
     addresses: [10.0.12.1/30]
     ospf:
       area: 0
+      # 라우터 둘만 있는 링크라 DR/BDR 선출을 하지 않는다
+      network: point-to-point
   - name: eth2
     description: r3 (eBGP 예비 경로)
     addresses: [10.0.13.1/30]

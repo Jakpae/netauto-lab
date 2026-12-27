@@ -5,9 +5,12 @@ bridge:
   ports:
     - name: eth1  # sw1
       trunk: [10, 20]
+      # STP 비용이 싼 쪽이 평소에 쓰이고, 비싼 쪽이 막힌다
+      cost: 10
     - name: eth2  # sw1 (이중화)
       trunk: [10, 20]
+      cost: 20
     - name: eth3  # h3
       access: 10
-  # sw1로 가는 두 줄의 비용이 같으면 상대 포트 번호가 큰 쪽을 막는다
+  # sw1로 가는 두 줄 중 비용이 큰 eth2를 막는다
   blocked_ports: [eth2]
