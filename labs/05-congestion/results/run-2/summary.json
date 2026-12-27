@@ -1,0 +1,59 @@
+{
+  "source": "Containerlab simulation",
+  "seconds": 102.1,
+  "ping_count": 120,
+  "ping_interval_seconds": 0.1,
+  "access_delay_ms": 45,
+  "access_jitter_ms": 8,
+  "access_loss_pct": 5,
+  "capacity_mbit_s": 20,
+  "offered_mbit_s": 40,
+  "states": {
+    "normal": {
+      "ping_replies": 120,
+      "ping_loss_pct": 0.0,
+      "median_ms": 0.077,
+      "p95_ms": 0.1021
+    },
+    "wifi": {
+      "ping_replies": 117,
+      "ping_loss_pct": 2.5,
+      "median_ms": 44.8,
+      "p95_ms": 51.82
+    },
+    "congested": {
+      "ping_replies": 109,
+      "ping_loss_pct": 9.166666666666666,
+      "median_ms": 204.0,
+      "p95_ms": 205.0,
+      "offered_mbit_s": 39.99887170977675,
+      "received_mbit_s": 19.328976640503342,
+      "udp_loss_pct": 50.82449175508245
+    },
+    "qos": {
+      "ping_replies": 120,
+      "ping_loss_pct": 0.0,
+      "median_ms": 0.355,
+      "p95_ms": 0.5781,
+      "offered_mbit_s": 40.0000283319368,
+      "received_mbit_s": 19.328746313704478,
+      "udp_loss_pct": 51.46742662866857
+    }
+  },
+  "probe_verdicts": {
+    "vacation": "정상",
+    "semester": "와이파이 구간",
+    "exam": "학교망·외부 회선"
+  },
+  "checks": {
+    "probe 평소": true,
+    "probe 와이파이": true,
+    "probe 외부 혼잡": true,
+    "QoS 중앙값 30% 이상 감소": true,
+    "QoS p95 30% 이상 감소": true,
+    "QoS ping 응답 수 95% 이상 유지": true,
+    "두 상태에서 iperf3가 같은 부하를 공급": true,
+    "두 상태에서 병목 용량의 75% 이상 수신": true,
+    "QoS 처리량 90% 이상 유지": true
+  }
+}
