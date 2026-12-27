@@ -7,3 +7,8 @@ clab-*/
 # Ansible 백업·임시 파일
 ansible/backups/
 *.retry
+# 도서관 와이파이 실제 측정 데이터 (저장소에 올리지 않음)
+probe/data/
+probe/output/
+probe/*.csv
+probe/*.png
