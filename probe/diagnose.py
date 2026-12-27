@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """도서관 와이파이 측정 CSV를 읽어 구간별 원인을 판정하는 스크립트.
 
-방학(vacation) 데이터의 분포로 기준값을 정하고, README의 판정 표에 따라
-와이파이 구간 / 학교망·외부 회선 / DNS·로그인·속도 제한 / 정상 / 판정 제외로 나눈다.
+방학(vacation)의 로그인 상태(logged_in) 데이터 분포로 기준값을 정하고,
+README의 판정 표에 따라 분류한다.
+
+- login_required 행은 기준값 계산과 시기별 비교에서 제외한다.
+- offline 행은 혼잡으로 포털 확인만 시간 초과된 장애를 놓치지 않도록 ping 결과로 판정한다.
+  단, 게이트웨이 IP 자체를 못 찾은 행은 '연결 없음'으로 따로 집계해 보고한다.
 
 표준 라이브러리만 사용하며 Python 3.11 이상에서 동작한다.
 """
@@ -22,11 +26,23 @@ from typing import Any, Sequence
 
 DEFAULT_MIN_SAMPLES = 20
 
+# 경험적으로 정한 판정 상수 (README 표에도 같은 값을 적는다).
+LATENCY_THRESHOLD_MULTIPLIER = 1.5
+LATENCY_THRESHOLD_MIN_MARGIN_MS = 10.0
+LOSS_THRESHOLD_MARGIN_PCT = 2.0
+# 기본 ping 20회에서 1개 손실이 5%다. 한 개만 잃어도 바로 '느림'이 되지 않도록 하한을 5.0%로 둔다.
+MIN_LOSS_THRESHOLD_PCT = 5.0
+DNS_THRESHOLD_MULTIPLIER = 2.0
+DNS_THRESHOLD_MIN_MARGIN_MS = 50.0
+SPEED_THRESHOLD_P25_MULTIPLIER = 0.5
+PERIOD_ABNORMAL_RATIO_THRESHOLD = 0.25
+
 VERDICT_WIFI = "와이파이 구간"
 VERDICT_UPSTREAM = "학교망·외부 회선"
 VERDICT_DNS_PORTAL_THROTTLE = "DNS·로그인·속도 제한"
 VERDICT_NORMAL = "정상"
 VERDICT_EXCLUDED = "판정 제외"
+VERDICT_NO_CONNECTION = "연결 없음"
 VERDICT_PENDING = "표본 부족으로 판정 보류"
 
 PERIOD_ORDER = ("vacation", "semester", "exam")
@@ -40,7 +56,7 @@ ICMP_LIMITATION_NOTICE = (
 
 @dataclass(frozen=True)
 class BaselineThresholds:
-    """방학(vacation) 데이터 분포에서 계산한 기준값."""
+    """방학(vacation) 로그인 상태 데이터 분포에서 계산한 기준값."""
 
     vacation_samples: int
     gw_p95_median_ms: float
@@ -73,9 +89,12 @@ class PeriodSummary:
 
     period: str
     total_rows: int
-    logged_in_valid_rows: int
-    excluded_login_or_offline: int
+    judged_rows: int
+    excluded_login_required: int
+    no_connection_rows: int
+    no_connection_ratio_pct: float
     excluded_other: int
+    offline_diagnosed_rows: int
     status: str
     verdict: str
     verdict_counts: dict[str, int]
@@ -154,11 +173,45 @@ def is_logged_in_row(row: dict[str, str]) -> bool:
     return (row.get("portal_status") or "").strip() == "logged_in"
 
 
+def is_login_required_row(row: dict[str, str]) -> bool:
+    """캡티브 포털 로그인이 풀린(login_required) 행인지 확인한다."""
+    return (row.get("portal_status") or "").strip() == "login_required"
+
+
+def _distinct_values(rows: Sequence[dict[str, str]], column: str) -> list[str]:
+    values = {(row.get(column) or "").strip() for row in rows}
+    return sorted(v for v in values if v)
+
+
+def detect_mixed_conditions(
+    rows: Sequence[dict[str, str]],
+    *,
+    seat_selected: bool = False,
+) -> tuple[list[str], list[str], list[str]]:
+    """여러 자리(seat)나 운영체제(os)가 섞였는지 검사해 경고 문구를 만든다."""
+    seats = _distinct_values(rows, "seat")
+    oses = _distinct_values(rows, "os")
+    warnings: list[str] = []
+
+    if not seat_selected and len(seats) > 1:
+        warnings.append(
+            f"여러 자리({', '.join(seats)}) 데이터가 섞여 있다. "
+            "조건이 다른 자리를 한 기준으로 비교하지 않도록 --seat 옵션으로 자리를 고르거나 "
+            "아래 자리별 결과를 확인한다."
+        )
+    if len(oses) > 1:
+        warnings.append(
+            f"여러 운영체제({', '.join(oses)}) 데이터가 섞여 있다. "
+            "OS마다 ping/무선 측정 방식이 다를 수 있으므로 같은 장비·OS끼리 비교한다."
+        )
+    return seats, oses, warnings
+
+
 def compute_baseline_from_vacation(
     rows: Sequence[dict[str, str]],
     min_samples: int = DEFAULT_MIN_SAMPLES,
 ) -> BaselineThresholds | None:
-    """방학(vacation) 데이터 중 로그인 상태인 정상 행의 분포로 기준값을 계산한다.
+    """방학(vacation) 데이터 중 로그인 상태(logged_in) 행의 분포로 기준값을 계산한다.
 
     유효 표본이 min_samples보다 적으면 기준값을 만들지 않고 None을 돌려준다.
     """
@@ -207,23 +260,34 @@ def compute_baseline_from_vacation(
 
     # 방학 분포의 95백분위수에 여유 배수(1.5배)를 두되, 값이 매우 작을 때의
     # 미세한 흔들림으로 오판하지 않도록 중앙값 + 10ms 하한을 함께 쓴다.
-    gw_threshold = max(gw_95 * 1.5, gw_med + 10.0)
-    ext_threshold = max(ext_95 * 1.5, ext_med + 10.0)
-    gw_loss_threshold = max(gw_loss_95 + 2.0, 2.0)
-    ext_loss_threshold = max(ext_loss_95 + 2.0, 2.0)
+    gw_threshold = max(
+        gw_95 * LATENCY_THRESHOLD_MULTIPLIER,
+        gw_med + LATENCY_THRESHOLD_MIN_MARGIN_MS,
+    )
+    ext_threshold = max(
+        ext_95 * LATENCY_THRESHOLD_MULTIPLIER,
+        ext_med + LATENCY_THRESHOLD_MIN_MARGIN_MS,
+    )
+    # 기본 ping 20회에서 1개 손실은 5.0%다. 우연한 손실 1개만으로 '느림' 판정이
+    # 나지 않도록 하한을 5.0%로 두고 엄격 부등호(>)로 비교한다.
+    gw_loss_threshold = max(gw_loss_95 + LOSS_THRESHOLD_MARGIN_PCT, MIN_LOSS_THRESHOLD_PCT)
+    ext_loss_threshold = max(ext_loss_95 + LOSS_THRESHOLD_MARGIN_PCT, MIN_LOSS_THRESHOLD_PCT)
 
     dns_med: float | None = None
     dns_threshold: float | None = None
     if dns_values:
         dns_med = statistics.median(dns_values)
         dns_95 = compute_percentile(dns_values, 95.0)
-        dns_threshold = max(dns_95 * 2.0, dns_med + 50.0)
+        dns_threshold = max(
+            dns_95 * DNS_THRESHOLD_MULTIPLIER,
+            dns_med + DNS_THRESHOLD_MIN_MARGIN_MS,
+        )
 
     speed_p25: float | None = None
     speed_threshold: float | None = None
     if speed_values:
         speed_p25 = compute_percentile(speed_values, 25.0)
-        speed_threshold = speed_p25 * 0.5
+        speed_threshold = speed_p25 * SPEED_THRESHOLD_P25_MULTIPLIER
 
     return BaselineThresholds(
         vacation_samples=valid_count,
@@ -242,22 +306,64 @@ def compute_baseline_from_vacation(
     )
 
 
+def _is_ping_slow(latency: float | None, loss: float | None, lat_thr: float, loss_thr: float) -> bool:
+    """단일 대상의 ping이 기준보다 느리거나 손실이 큰지 판정한다."""
+    if latency is not None and latency > lat_thr:
+        return True
+    if loss is not None and loss > loss_thr:
+        return True
+    if latency is None and loss is not None and loss >= 100.0:
+        return True
+    return False
+
+
 def classify_row(row: dict[str, str], baseline: BaselineThresholds) -> RowDiagnosis:
-    """단일 측정 행을 README 표의 기준에 따라 5가지 판정 중 하나로 분류한다."""
+    """단일 측정 행을 README 표의 기준에 따라 분류한다."""
     ts = (row.get("timestamp") or "").strip()
     period = (row.get("period") or "").strip()
     portal = (row.get("portal_status") or "").strip()
+    gateway_ip = (row.get("gateway_ip") or "").strip()
 
-    if portal != "logged_in":
-        reason = "캡티브 포털 로그인 풀림" if portal == "login_required" else f"비로그인/연결 없음({portal or '미기록'})"
-        return RowDiagnosis(timestamp=ts, period=period, verdict=VERDICT_EXCLUDED, reason=reason)
+    if portal == "login_required":
+        return RowDiagnosis(
+            timestamp=ts,
+            period=period,
+            verdict=VERDICT_EXCLUDED,
+            reason="캡티브 포털 로그인 풀림",
+        )
+
+    if portal != "logged_in" and portal != "offline":
+        return RowDiagnosis(
+            timestamp=ts,
+            period=period,
+            verdict=VERDICT_EXCLUDED,
+            reason=f"포털 상태 미기록({portal or '빈값'})",
+        )
 
     gw_lat = _row_gw_latency(row)
     ext_lat = _row_ext_latency(row)
     gw_loss = _to_float(row.get("gw_ping_loss_pct"))
     ext_loss = _to_float(row.get("ext_ping_loss_pct"))
 
-    if not _has_ping_result(gw_lat, gw_loss) or not _has_ping_result(ext_lat, ext_loss):
+    # 게이트웨이 자체를 못 찾은 경우 원인을 단정하지 않고 '연결 없음'으로 따로 센다.
+    if portal == "offline" and not gateway_ip:
+        return RowDiagnosis(
+            timestamp=ts,
+            period=period,
+            verdict=VERDICT_NO_CONNECTION,
+            reason="게이트웨이 미탐지(연결 없음)",
+        )
+
+    has_gw = _has_ping_result(gw_lat, gw_loss)
+    has_ext = _has_ping_result(ext_lat, ext_loss)
+    if not has_gw or not has_ext:
+        if portal == "offline":
+            return RowDiagnosis(
+                timestamp=ts,
+                period=period,
+                verdict=VERDICT_NO_CONNECTION,
+                reason="오프라인 상태에서 ping 결과 누락(연결 없음)",
+            )
         return RowDiagnosis(
             timestamp=ts,
             period=period,
@@ -265,32 +371,20 @@ def classify_row(row: dict[str, str], baseline: BaselineThresholds) -> RowDiagno
             reason="게이트웨이 또는 외부 ping 값 없음",
         )
 
-    gw_slow = (
-        (gw_lat is not None and gw_lat > baseline.gw_p95_threshold_ms)
-        or (gw_loss is not None and gw_loss > baseline.gw_loss_threshold_pct)
-        or (gw_lat is None and gw_loss is not None and gw_loss >= 100.0)
-    )
-    ext_slow = (
-        (ext_lat is not None and ext_lat > baseline.ext_p95_threshold_ms)
-        or (ext_loss is not None and ext_loss > baseline.ext_loss_threshold_pct)
-        or (ext_lat is None and ext_loss is not None and ext_loss >= 100.0)
-    )
+    gw_slow = _is_ping_slow(gw_lat, gw_loss, baseline.gw_p95_threshold_ms, baseline.gw_loss_threshold_pct)
+    ext_slow = _is_ping_slow(ext_lat, ext_loss, baseline.ext_p95_threshold_ms, baseline.ext_loss_threshold_pct)
 
     if gw_slow and ext_slow:
-        return RowDiagnosis(
-            timestamp=ts,
-            period=period,
-            verdict=VERDICT_WIFI,
-            reason="게이트웨이 ping과 외부 ping이 모두 기준보다 느리거나 손실이 큼",
-        )
+        reason = "게이트웨이 ping과 외부 ping이 모두 기준보다 느리거나 손실이 큼"
+        if portal == "offline":
+            reason += "(포털 확인 실패 동반)"
+        return RowDiagnosis(timestamp=ts, period=period, verdict=VERDICT_WIFI, reason=reason)
 
     if not gw_slow and ext_slow:
-        return RowDiagnosis(
-            timestamp=ts,
-            period=period,
-            verdict=VERDICT_UPSTREAM,
-            reason="게이트웨이 ping은 정상이나 외부 ping이 기준보다 느리거나 손실이 큼",
-        )
+        reason = "게이트웨이 ping은 정상이나 외부 ping이 기준보다 느리거나 손실이 큼"
+        if portal == "offline":
+            reason += "(포털 확인 실패 동반)"
+        return RowDiagnosis(timestamp=ts, period=period, verdict=VERDICT_UPSTREAM, reason=reason)
 
     if gw_slow and not ext_slow:
         # 외부로 나가는 트래픽이 게이트웨이를 거쳐도 정상이라면 무선 구간이 아니라
@@ -302,7 +396,16 @@ def classify_row(row: dict[str, str], baseline: BaselineThresholds) -> RowDiagno
             reason="게이트웨이 ping만 느리고 외부 ping은 정상(게이트웨이 ICMP 응답 지연 의심)",
         )
 
-    # 게이트웨이와 외부 ping이 모두 정상인 경우: DNS 지연·실패 또는 다운로드 속도 저하를 확인한다.
+    # 두 ping은 정상인데 포털 확인만 실패했다면 DNS·포털·차단 문제로 본다.
+    if portal == "offline":
+        return RowDiagnosis(
+            timestamp=ts,
+            period=period,
+            verdict=VERDICT_DNS_PORTAL_THROTTLE,
+            reason="ping은 정상이나 포털 확인 실패(시간 초과 등)",
+        )
+
+    # logged_in이며 두 ping이 모두 정상인 경우: DNS 지연·실패 또는 다운로드 속도 저하 확인.
     dns_val = _to_float(row.get("dns_ms"))
     dns_slow = (
         baseline.dns_threshold_ms is not None
@@ -359,19 +462,25 @@ def _choose_period_verdict(verdict_counts: Counter[str], judged_rows: int) -> st
         return VERDICT_EXCLUDED
     abnormal_labels = (VERDICT_WIFI, VERDICT_UPSTREAM, VERDICT_DNS_PORTAL_THROTTLE)
     abnormal_total = sum(verdict_counts.get(label, 0) for label in abnormal_labels)
-    # 전체 유효 표본의 25% 이상이 이상 판정이면 가장 빈번한 원인을 시기 판정으로 본다.
-    if abnormal_total / judged_rows >= 0.25:
+    # 전체 유효 판정 행의 25% 이상이 이상 판정이면 가장 빈번한 원인을 대표 판정으로 본다.
+    if abnormal_total / judged_rows >= PERIOD_ABNORMAL_RATIO_THRESHOLD:
         return max(abnormal_labels, key=lambda label: verdict_counts.get(label, 0))
     return VERDICT_NORMAL
 
 
-def diagnose_dataset(
+def _diagnose_single_group(
     rows: Sequence[dict[str, str]],
     min_samples: int = DEFAULT_MIN_SAMPLES,
 ) -> dict[str, Any]:
-    """전체 CSV 데이터셋을 분석해 기준값, 시기별 요약, 제외 건수, 한계를 돌려준다."""
+    """단일 조건 그룹(전체 또는 특정 자리)에 대해 기준값 계산과 판정을 수행한다."""
     total_rows = len(rows)
-    login_excluded_rows = sum(1 for row in rows if not is_logged_in_row(row))
+    login_required_rows = sum(1 for row in rows if is_login_required_row(row))
+    no_conn_total_rows = sum(
+        1
+        for row in rows
+        if (row.get("portal_status") or "").strip() == "offline"
+        and not (row.get("gateway_ip") or "").strip()
+    )
     vacation_valid_rows = sum(
         1
         for row in rows
@@ -383,7 +492,6 @@ def diagnose_dataset(
 
     baseline = compute_baseline_from_vacation(rows, min_samples=min_samples)
 
-    # 나타난 시기들을 vacation -> semester -> exam -> 기타 순으로 정렬한다.
     found_periods = {(row.get("period") or "").strip() for row in rows}
     ordered_periods = [p for p in PERIOD_ORDER if p in found_periods]
     ordered_periods.extend(sorted(p for p in found_periods if p not in PERIOD_ORDER))
@@ -392,12 +500,13 @@ def diagnose_dataset(
         return {
             "status": "insufficient_samples",
             "message": (
-                f"{VERDICT_PENDING}: 방학(vacation) 유효 표본이 {vacation_valid_rows}건으로 "
+                f"{VERDICT_PENDING}: 방학(vacation) 로그인 상태 유효 표본이 {vacation_valid_rows}건으로 "
                 f"최소 기준({min_samples}건)보다 적다."
             ),
             "min_samples": min_samples,
             "total_rows": total_rows,
-            "excluded_login_or_offline": login_excluded_rows,
+            "excluded_login_required": login_required_rows,
+            "no_connection_rows": no_conn_total_rows,
             "vacation_valid_rows": vacation_valid_rows,
             "baseline": None,
             "periods": [],
@@ -409,7 +518,9 @@ def diagnose_dataset(
         p_rows = [row for row in rows if (row.get("period") or "").strip() == period]
         verdicts: Counter[str] = Counter()
         excluded_login = 0
+        no_connection = 0
         excluded_other = 0
+        offline_diagnosed = 0
         icmp_suspect = 0
         gw_lats: list[float] = []
         ext_lats: list[float] = []
@@ -420,16 +531,24 @@ def diagnose_dataset(
         ap_vals: list[float] = []
 
         for row in p_rows:
+            portal = (row.get("portal_status") or "").strip()
             diag = classify_row(row, baseline)
             verdicts[diag.verdict] += 1
-            if not is_logged_in_row(row):
+
+            if is_login_required_row(row):
                 excluded_login += 1
+                continue
+            if diag.verdict == VERDICT_NO_CONNECTION:
+                no_connection += 1
                 continue
             if diag.verdict == VERDICT_EXCLUDED:
                 excluded_other += 1
                 if "ICMP" in diag.reason:
                     icmp_suspect += 1
                 continue
+
+            if portal == "offline":
+                offline_diagnosed += 1
 
             gw_lat = _row_gw_latency(row)
             ext_lat = _row_ext_latency(row)
@@ -454,7 +573,10 @@ def diagnose_dataset(
             if ap_val is not None:
                 ap_vals.append(ap_val)
 
-        judged_rows = len(p_rows) - excluded_login - excluded_other
+        judged_rows = len(p_rows) - excluded_login - no_connection - excluded_other
+        total_in_period = len(p_rows)
+        no_conn_ratio = round((no_connection / total_in_period) * 100.0, 2) if total_in_period else 0.0
+
         if judged_rows < min_samples:
             p_status = "insufficient_samples"
             p_verdict = VERDICT_PENDING
@@ -465,10 +587,13 @@ def diagnose_dataset(
         period_summaries.append(
             PeriodSummary(
                 period=period or "(미지정)",
-                total_rows=len(p_rows),
-                logged_in_valid_rows=judged_rows,
-                excluded_login_or_offline=excluded_login,
+                total_rows=total_in_period,
+                judged_rows=judged_rows,
+                excluded_login_required=excluded_login,
+                no_connection_rows=no_connection,
+                no_connection_ratio_pct=no_conn_ratio,
                 excluded_other=excluded_other,
+                offline_diagnosed_rows=offline_diagnosed,
                 status=p_status,
                 verdict=p_verdict,
                 verdict_counts=dict(verdicts),
@@ -485,10 +610,11 @@ def diagnose_dataset(
 
     return {
         "status": "ok",
-        "message": "방학 기준 분포로 판정을 마쳤다.",
+        "message": "방학 로그인 상태 기준 분포로 판정을 마쳤다.",
         "min_samples": min_samples,
         "total_rows": total_rows,
-        "excluded_login_or_offline": login_excluded_rows,
+        "excluded_login_required": login_required_rows,
+        "no_connection_rows": no_conn_total_rows,
         "vacation_valid_rows": vacation_valid_rows,
         "baseline": asdict(baseline),
         "periods": [asdict(item) for item in period_summaries],
@@ -496,27 +622,55 @@ def diagnose_dataset(
     }
 
 
-def format_report(result: dict[str, Any]) -> str:
-    """분석 결과를 사람이 읽기 쉬운 한국어 보고서로 정리한다."""
+def diagnose_dataset(
+    rows: Sequence[dict[str, str]],
+    min_samples: int = DEFAULT_MIN_SAMPLES,
+    *,
+    seat_selected: bool = False,
+) -> dict[str, Any]:
+    """전체 CSV 데이터셋을 분석한다.
+
+    여러 자리가 섞이고 --seat를 지정하지 않았으면 경고하고,
+    자리별로 기준값을 따로 계산한 결과를 by_seat에 담는다.
+    """
+    seats, oses, warnings = detect_mixed_conditions(rows, seat_selected=seat_selected)
+    result = _diagnose_single_group(rows, min_samples=min_samples)
+    result["seats"] = seats
+    result["oses"] = oses
+    result["warnings"] = warnings
+
+    if not seat_selected and len(seats) > 1:
+        by_seat: dict[str, dict[str, Any]] = {}
+        for seat in seats:
+            seat_rows = [row for row in rows if (row.get("seat") or "").strip() == seat]
+            by_seat[seat] = _diagnose_single_group(seat_rows, min_samples=min_samples)
+        result["by_seat"] = by_seat
+    else:
+        result["by_seat"] = {}
+
+    return result
+
+
+def _format_group_report(result: dict[str, Any], header: str | None = None) -> list[str]:
+    """단일 그룹(전체 또는 특정 자리)의 판정 결과를 줄 목록으로 정리한다."""
     lines: list[str] = []
-    lines.append("=== 도서관 와이파이 구간별 판정 결과 ===")
+    if header:
+        lines.append(header)
     lines.append(
         f"전체 행: {result['total_rows']}건 | "
-        f"비로그인·연결 없음 제외: {result['excluded_login_or_offline']}건 | "
+        f"로그인 풀림 제외: {result['excluded_login_required']}건 | "
+        f"연결 없음(게이트웨이 미탐지 등): {result['no_connection_rows']}건 | "
         f"최소 표본 기준: {result['min_samples']}건"
     )
 
     if result["status"] != "ok" or result["baseline"] is None:
-        lines.append("")
         lines.append(result["message"])
         lines.append("방학(vacation) 기간의 로그인 상태 표본을 더 모은 뒤 다시 판정한다.")
-        lines.append("")
-        lines.append(f"[주의] {result['limitation']}")
-        return "\n".join(lines)
+        return lines
 
     base = result["baseline"]
     lines.append("")
-    lines.append("[방학(vacation) 기준값]")
+    lines.append("[방학(vacation) 로그인 상태 기준값]")
     lines.append(f"- 유효 표본: {base['vacation_samples']}건")
     lines.append(
         f"- 게이트웨이 ping p95: 중앙값 {base['gw_p95_median_ms']} ms, "
@@ -542,8 +696,11 @@ def format_report(result: dict[str, Any]) -> str:
     for item in result["periods"]:
         lines.append(f"\n* 시기: {item['period']} -> {item['verdict']}")
         lines.append(
-            f"  표본: 전체 {item['total_rows']}건 / 판정 대상 {item['logged_in_valid_rows']}건 / "
-            f"비로그인 제외 {item['excluded_login_or_offline']}건 / 기타 제외 {item['excluded_other']}건"
+            f"  표본: 전체 {item['total_rows']}건 / 판정 대상 {item['judged_rows']}건"
+            f"(offline 포함 {item['offline_diagnosed_rows']}건) / "
+            f"로그인 풀림 제외 {item['excluded_login_required']}건 / "
+            f"연결 없음 {item['no_connection_rows']}건({item['no_connection_ratio_pct']}%) / "
+            f"기타 제외 {item['excluded_other']}건"
         )
         if item["gw_p95_median_ms"] is not None or item["ext_p95_median_ms"] is not None:
             lines.append(
@@ -565,6 +722,27 @@ def format_report(result: dict[str, Any]) -> str:
                 f"  참고: 게이트웨이만 느리고 외부는 정상인 행이 {item['icmp_gateway_suspect_rows']}건 있다"
                 "(게이트웨이 ICMP 응답 지연 의심으로 판정 제외)."
             )
+
+    return lines
+
+
+def format_report(result: dict[str, Any]) -> str:
+    """분석 결과를 사람이 읽기 쉬운 한국어 보고서로 정리한다."""
+    lines: list[str] = ["=== 도서관 와이파이 구간별 판정 결과 ==="]
+
+    for warning in result.get("warnings", []):
+        lines.append(f"[경고] {warning}")
+    if result.get("warnings"):
+        lines.append("")
+
+    by_seat = result.get("by_seat") or {}
+    if by_seat:
+        lines.append("여러 자리가 섞여 있어 자리별로 기준값을 따로 계산해 보고한다.")
+        for seat, seat_result in by_seat.items():
+            lines.append("")
+            lines.extend(_format_group_report(seat_result, header=f"--- 자리: {seat} ---"))
+    else:
+        lines.extend(_format_group_report(result))
 
     lines.append("")
     lines.append(f"[주의] {result['limitation']}")
@@ -609,7 +787,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     rows = load_csv_rows(args.csv_path, seat=args.seat)
-    result = diagnose_dataset(rows, min_samples=args.min_samples)
+    result = diagnose_dataset(
+        rows,
+        min_samples=args.min_samples,
+        seat_selected=bool(args.seat),
+    )
 
     if args.as_json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

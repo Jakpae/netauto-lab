@@ -58,7 +58,7 @@ LABELS = {
         "hourly_ext_title": "외부 Ping p95 (시간대별 중앙값)",
         "hour_xlabel": "시각 (시)",
         "ms_ylabel": "지연 시간 (ms)",
-        "excluded_note": "로그인 풀림·연결 없음 {count}건 제외",
+        "excluded_note": "로그인 풀림 {count}건 제외",
     },
     "en": {
         "period_names": {
@@ -78,7 +78,7 @@ LABELS = {
         "hourly_ext_title": "External Ping p95 (Hourly Median)",
         "hour_xlabel": "Hour of Day",
         "ms_ylabel": "Latency (ms)",
-        "excluded_note": "Excluded non-logged-in rows: {count}",
+        "excluded_note": "Excluded login-required rows: {count}",
     },
 }
 
@@ -163,11 +163,14 @@ def _safe_note(note: str | None, lang: str) -> str:
     return note
 
 
-def load_logged_in_rows(
+def load_valid_rows(
     csv_path: Path,
     seat: str | None = None,
 ) -> tuple[list[dict[str, str]], int]:
-    """CSV에서 로그인 상태(logged_in) 행만 걸러 반환한다."""
+    """CSV에서 로그인 풀림(login_required) 행만 제외하고 나머지를 반환한다.
+
+    offline 행 중 ping 값이 있는 장애 행은 그래프에서 빠지지 않게 포함한다.
+    """
     with csv_path.open("r", encoding="utf-8", newline="") as handle:
         rows = [dict(row) for row in csv.DictReader(handle)]
     if seat:
@@ -176,7 +179,10 @@ def load_logged_in_rows(
     valid: list[dict[str, str]] = []
     excluded = 0
     for row in rows:
-        if (row.get("portal_status") or "").strip() == "logged_in":
+        portal = (row.get("portal_status") or "").strip()
+        if portal == "login_required":
+            excluded += 1
+        elif portal in ("logged_in", "offline"):
             valid.append(row)
         else:
             excluded += 1
@@ -359,9 +365,9 @@ def generate_plots(
 ) -> tuple[Path, Path, str]:
     """두 종류의 PNG 그래프를 만들고 파일 경로와 실제 사용 언어를 돌려준다."""
     chosen_lang, _ = configure_font_and_language(lang=lang, available_fonts=available_fonts)
-    rows, excluded = load_logged_in_rows(csv_path, seat=seat)
+    rows, excluded = load_valid_rows(csv_path, seat=seat)
     if not rows:
-        raise ValueError("로그인 상태(logged_in)인 유효 행이 없어 그래프를 만들 수 없다.")
+        raise ValueError("로그인 상태(logged_in) 또는 장애(offline) 유효 행이 없어 그래프를 만들 수 없다.")
 
     cmp_path = plot_period_comparison(
         rows,

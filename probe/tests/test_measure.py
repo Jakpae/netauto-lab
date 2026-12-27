@@ -430,6 +430,88 @@ def test_permission_errors_leave_blank_and_continue(tmp_path: Path) -> None:
     assert row["nearby_ap_count"] == ""
 
 
+def test_speed_test_failure_updates_last_attempt_and_persists_in_csv(tmp_path: Path) -> None:
+    now = datetime(2026, 3, 16, 12, 0, 0, tzinfo=timezone.utc)
+    row1, updated1 = measure.measure_once(
+        os_name="linux",
+        run_cmd=lambda cmd, timeout=5.0: _completed(returncode=1),
+        dns_resolver=lambda host, port: [],
+        portal_opener=_FakeOpener(_FakeResponse(204)),  # type: ignore[arg-type]
+        speed_test=True,
+        speed_url="https://example.com/test.bin",
+        speed_max_bytes=1024,
+        speed_min_interval=300.0,
+        last_speed_test_at=None,
+        now=now,
+        speed_opener=_FakeOpener(OSError("download failed")),  # type: ignore[arg-type]
+        proc_route_path=tmp_path / "missing_route",
+        proc_wireless_path=tmp_path / "missing_wireless",
+    )
+    assert row1["download_mbps"] == ""
+    assert row1["speed_test_status"] == "failed"
+    assert updated1 == now
+
+    csv_path = tmp_path / "measurements.csv"
+    measure.append_csv_row(csv_path, row1)
+
+    # 별도 프로세스(systemd timer 등)로 다시 실행했다고 가정하고 CSV에서 마지막 시도 시각을 읽는다.
+    reloaded = measure.find_last_speed_test_timestamp(csv_path)
+    assert reloaded == now
+
+    # 최소 간격(300초) 전이면 실패 후에도 재시도하지 않는다.
+    called = False
+
+    class _CountingOpener:
+        def open(self, request: object, timeout: float = 5.0) -> object:
+            nonlocal called
+            called = True
+            return _FakeResponse(200, b"a" * 1024)
+
+    row2, updated2 = measure.measure_once(
+        os_name="linux",
+        run_cmd=lambda cmd, timeout=5.0: _completed(returncode=1),
+        dns_resolver=lambda host, port: [],
+        portal_opener=_FakeOpener(_FakeResponse(204)),  # type: ignore[arg-type]
+        speed_test=True,
+        speed_url="https://example.com/test.bin",
+        speed_max_bytes=1024,
+        speed_min_interval=300.0,
+        last_speed_test_at=reloaded,
+        now=now + timedelta(seconds=120),
+        speed_opener=_CountingOpener(),  # type: ignore[arg-type]
+        proc_route_path=tmp_path / "missing_route",
+        proc_wireless_path=tmp_path / "missing_wireless",
+    )
+    assert not called
+    assert row2["download_mbps"] == ""
+    assert row2["speed_test_status"] == ""
+    assert updated2 == now
+
+
+def test_default_ping_count_is_20_and_interval_min_60(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert measure.DEFAULT_PING_COUNT == 20
+    assert measure.MIN_INTERVAL_SEC == 60.0
+
+    monkeypatch.setattr(measure.platform, "system", lambda: "Linux")
+    with pytest.raises(SystemExit) as exc_info:
+        measure.main(["--interval", "10"])
+    assert exc_info.value.code == 2
+
+
+def test_unsupported_os_exits_without_writing_csv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(measure.platform, "system", lambda: "Windows")
+    csv_path = tmp_path / "should_not_exist.csv"
+    rc = measure.main(["--output", str(csv_path)])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "지원하지 않는 운영체제" in captured.err
+    assert not csv_path.exists()
+
+
 def test_measure_once_handles_naive_last_speed_timestamp() -> None:
     now = datetime(2026, 3, 16, 12, 0, 0, tzinfo=timezone.utc)
     naive_prev = datetime(2026, 3, 16, 11, 59, 0)

@@ -37,11 +37,17 @@ DEFAULT_EXTERNAL_HOST = "8.8.8.8"
 DEFAULT_DNS_HOST = "example.com"
 DEFAULT_PORTAL_URL = "http://connectivitycheck.gstatic.com/generate_204"
 DEFAULT_OUTPUT_PATH = Path("probe/data/measurements.csv")
-DEFAULT_PING_COUNT = 5
+DEFAULT_PING_COUNT = 20
 DEFAULT_PING_TIMEOUT_SEC = 2.0
 DEFAULT_DNS_TIMEOUT_SEC = 5.0
 DEFAULT_PORTAL_TIMEOUT_SEC = 5.0
 DEFAULT_SPEED_TIMEOUT_SEC = 15.0
+
+# 반복 측정 간격 하한(망 부담 방지).
+MIN_INTERVAL_SEC = 60.0
+
+# 지원하는 운영체제. Windows 등은 ping/route 형식이 달라 빈 값이 쌓이므로 실행을 막는다.
+SUPPORTED_OSES = ("linux", "darwin")
 
 # 속도 측정은 망에 부담을 주므로 기본으로 꺼 두고, 켜도 작은 크기와 최소 간격을 강제한다.
 DEFAULT_SPEED_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB
@@ -75,6 +81,7 @@ CSV_COLUMNS = [
     "bssid_hash",
     "nearby_ap_count",
     "download_mbps",
+    "speed_test_status",
 ]
 
 # 출력에서 MAC 주소 형식을 찾을 때 쓴다(연결된 AP의 BSSID를 즉시 해시하기 위한 용도).
@@ -847,9 +854,10 @@ def validate_speed_options(
 
 
 def find_last_speed_test_timestamp(csv_path: Path) -> datetime | None:
-    """CSV에서 마지막으로 속도 측정값이 기록된 시각을 찾는다.
+    """CSV에서 마지막으로 속도 측정을 시도한(성공·실패 모두 포함) 시각을 찾는다.
 
-    systemd timer처럼 스크립트를 여러 번 따로 실행해도 최소 간격을 지키기 위해 확인한다.
+    systemd timer처럼 스크립트를 여러 번 따로 실행해도 실패 시도를 포함해
+    최소 간격을 지키기 위해 확인한다.
     """
     if not csv_path.exists():
         return None
@@ -858,7 +866,9 @@ def find_last_speed_test_timestamp(csv_path: Path) -> datetime | None:
         with csv_path.open("r", encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             for row in reader:
-                if (row.get("download_mbps") or "").strip():
+                attempted = (row.get("speed_test_status") or "").strip()
+                has_value = (row.get("download_mbps") or "").strip()
+                if attempted or has_value:
                     raw_ts = (row.get("timestamp") or "").strip()
                     if raw_ts:
                         try:
@@ -973,6 +983,7 @@ def measure_once(
     )
 
     download_mbps: float | None = None
+    speed_test_status = ""
     updated_speed_at = last_speed_test_at
     if speed_test and speed_url and portal_status == "logged_in":
         can_run_speed = True
@@ -991,8 +1002,9 @@ def measure_once(
                 max_bytes=speed_max_bytes,
                 opener=speed_opener,
             )
-            if download_mbps is not None:
-                updated_speed_at = current_time
+            # 실패한 시도도 최소 간격에 포함해 바로 재시도하며 망에 부담을 주지 않게 한다.
+            updated_speed_at = current_time
+            speed_test_status = "ok" if download_mbps is not None else "failed"
 
     row = {
         "timestamp": current_time.isoformat(timespec="seconds"),
@@ -1019,6 +1031,7 @@ def measure_once(
         "bssid_hash": _fmt(wifi.bssid_hash),
         "nearby_ap_count": _fmt(wifi.nearby_ap_count),
         "download_mbps": _fmt(download_mbps),
+        "speed_test_status": speed_test_status,
     }
     return row, updated_speed_at
 
@@ -1110,7 +1123,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--interval",
         type=float,
         default=None,
-        help="반복 측정 간격(초). 지정하지 않으면 1회만 측정하고 종료한다",
+        help=(
+            f"반복 측정 간격(초, 최소 {int(MIN_INTERVAL_SEC)}초). "
+            "지정하지 않으면 1회만 측정하고 종료한다"
+        ),
     )
     parser.add_argument(
         "--count",
@@ -1149,12 +1165,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    current_os = platform.system()
+    if current_os.lower() not in SUPPORTED_OSES:
+        print(
+            f"지원하지 않는 운영체제다: {current_os}. "
+            "measure.py는 macOS(darwin)와 Linux에서만 실행한다.",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.ping_count < 1:
         parser.error("--ping-count는 1 이상이어야 한다.")
     if args.ping_timeout <= 0:
         parser.error("--ping-timeout은 0보다 커야 한다.")
-    if args.interval is not None and args.interval <= 0:
-        parser.error("--interval은 0보다 커야 한다.")
+    if args.interval is not None and args.interval < MIN_INTERVAL_SEC:
+        parser.error(f"--interval은 최소 {int(MIN_INTERVAL_SEC)}초 이상이어야 한다.")
     if args.count is not None and args.count < 1:
         parser.error("--count는 1 이상이어야 한다.")
 

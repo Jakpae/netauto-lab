@@ -35,7 +35,7 @@ def test_font_selects_korean_when_available() -> None:
 
 
 def test_generate_plots_from_virtual_sample_no_korean_font(tmp_path: Path) -> None:
-    sample_path = Path(__file__).resolve().parents[1] / "examples" / "가상데이터_예시.csv"
+    sample_path = Path(__file__).resolve().parents[1] / "examples" / "virtual_sample.csv"
     cmp_path, hourly_path, used_lang = plot.generate_plots(
         sample_path,
         tmp_path,
