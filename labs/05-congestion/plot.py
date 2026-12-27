@@ -18,24 +18,29 @@ STYLES = {
     "wifi": ("Access link", "#ad6e1e"),
     "congested": ("Congested", "#b1433b"),
     "qos": ("Congested + FQ-CoDel", "#14755b"),
+    "tcp": ("Congested TCP", "#b1433b"),
+    "tcp_qos": ("TCP + FQ-CoDel", "#14755b"),
 }
 
 
-def read_runs(paths):
-    replies = {state: [] for state in STYLES}
+def read_runs(paths, states):
+    replies = {state: [] for state in states}
     summaries = []
     for path in paths:
         with (path / "ping.csv").open(encoding="utf-8", newline="") as stream:
             for row in csv.DictReader(stream):
-                if row["rtt_ms"]:
+                if row["state"] in replies and row["rtt_ms"]:
                     replies[row["state"]].append(float(row["rtt_ms"]))
         summary = json.loads((path / "summary.json").read_text(encoding="utf-8"))
         summaries.append(summary)
     return replies, summaries
 
 
-def draw(paths, output):
-    replies, runs = read_runs(paths)
+def draw(paths, output, traffic):
+    tcp = traffic == "tcp"
+    states = ("tcp", "tcp_qos") if tcp else ("congested", "qos")
+    distribution = ("normal", *states) if tcp else ("normal", "wifi", *states)
+    replies, runs = read_runs(paths, distribution)
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
         "font.size": 10,
@@ -50,7 +55,8 @@ def draw(paths, output):
     dist = fig.add_subplot(grid[:, 0])
     latency = fig.add_subplot(grid[0, 1])
     rate = fig.add_subplot(grid[1, 1])
-    fig.suptitle("Queueing delay in the Containerlab network", fontsize=19, fontweight="bold")
+    title = "Queueing delay with parallel TCP flows" if tcp else "Queueing delay in the Containerlab network"
+    fig.suptitle(title, fontsize=19, fontweight="bold")
 
     settings = runs[0]
     dist.set_title(f"h1 to h4 ping replies across {len(runs)} independent runs", loc="left")
@@ -62,16 +68,16 @@ def draw(paths, output):
     dist.text(0.015, 95, "95%", ha="left", va="bottom",
               transform=dist.get_yaxis_transform(), color="#546c7c")
     dist.grid(axis="both", alpha=0.2)
-    for state, (label, color) in STYLES.items():
+    for state in distribution:
+        label, color = STYLES[state]
         values = sorted(replies[state])
         percentages = [100 * i / len(values) for i in range(1, len(values) + 1)]
         if state == "wifi":
             label += (f" ({settings['access_delay_ms']} +/- {settings['access_jitter_ms']} ms,"
                       f" {settings['access_loss_pct']}% loss)")
         dist.step(values, percentages, where="post", label=label, color=color, linewidth=2)
-    dist.legend(loc="lower left", bbox_to_anchor=(0.30, 0.02), frameon=False)
+    dist.legend(loc="lower left", bbox_to_anchor=(0.58 if tcp else 0.30, 0.02), frameon=False)
 
-    states = ("congested", "qos")
     latency.set_title("RTT under load", loc="left")
     latency.set_ylabel("RTT (ms)")
     latency.set_yscale("log")
@@ -84,12 +90,13 @@ def draw(paths, output):
             latency.scatter([col + offset] * len(values), values, color=color, s=25, alpha=0.60)
             center = median(values)
             latency.scatter(col + offset, center, color=color, marker="_", s=135)
-            latency.annotate(f"{center:.3g}", (col + offset, center), xytext=(0, -14),
-                             textcoords="offset points", ha="center", color=color)
+            latency.annotate(f"{center:.3g}", (col + offset, center),
+                             xytext=(10, 0) if tcp else (0, -14), textcoords="offset points",
+                             ha="left" if tcp else "center", va="center" if tcp else "baseline", color=color)
     latency.margins(x=0.28, y=0.32)
 
     link_mbit = settings["capacity_mbit_s"]
-    rate.set_title("Received UDP throughput", loc="left")
+    rate.set_title(f"Received {traffic.upper()} throughput", loc="left")
     rate.set_ylabel("Mbit/s")
     rate.set_xticks([0, 1], ["Congested", "With FQ-CoDel"])
     rate.axhline(link_mbit, linestyle=":", color="#82949f", label=f"{link_mbit} Mbit/s link rate")
@@ -105,10 +112,13 @@ def draw(paths, output):
         rate.annotate(f"{center:.2f}", (col, center), xytext=(0, -16),
                       textcoords="offset points", ha="center", color=STYLES[state][1])
     rate.legend(loc="lower left", frameon=False)
+    sampling = (f"{settings['tcp_ping_count']} pings per loaded state"
+                if tcp else f"{settings['ping_count']} pings/state/run")
+    load = (f"{settings['tcp_streams']} parallel reverse TCP flows"
+            if tcp else f"{settings['offered_mbit_s']} Mbit/s reverse UDP load")
     fig.supxlabel(
-        f"Lab simulation  |  {settings['ping_count']} pings/state/run, "
-        f"{settings['ping_interval_seconds'] * 1000:.0f} ms apart  |  "
-        f"{settings['offered_mbit_s']} Mbit/s reverse UDP load  |  "
+        f"Lab simulation  |  {sampling}, "
+        f"{settings['ping_interval_seconds'] * 1000:.0f} ms apart  |  {load}  |  "
         "Right: dots are runs, labels are medians",
         fontsize=9, color="#344a5a",
     )
@@ -120,8 +130,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--traffic", choices=("udp", "tcp"), default="udp")
     args = parser.parse_args()
-    draw(args.runs, args.output)
+    draw(args.runs, args.output, args.traffic)
 
 
 if __name__ == "__main__":

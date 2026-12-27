@@ -1,0 +1,81 @@
+{
+  "status": "ok",
+  "message": "방학 로그인 상태 기준 분포로 판정을 마쳤다.",
+  "min_samples": 3,
+  "total_rows": 6,
+  "excluded_login_required": 0,
+  "no_connection_rows": 0,
+  "vacation_valid_rows": 3,
+  "baseline": {
+    "vacation_samples": 3,
+    "gw_p95_median_ms": 0.055,
+    "gw_p95_95th_ms": 0.055,
+    "gw_p95_threshold_ms": 10.055,
+    "gw_loss_threshold_pct": 5.0,
+    "ext_p95_median_ms": 0.074,
+    "ext_p95_95th_ms": 0.09,
+    "ext_p95_threshold_ms": 10.074,
+    "ext_loss_threshold_pct": 5.0,
+    "dns_median_ms": 1.529,
+    "dns_threshold_ms": 51.529,
+    "speed_p25_mbps": null,
+    "speed_threshold_mbps": null
+  },
+  "periods": [
+    {
+      "period": "vacation",
+      "total_rows": 3,
+      "judged_rows": 3,
+      "excluded_login_required": 0,
+      "no_connection_rows": 0,
+      "no_connection_ratio_pct": 0.0,
+      "excluded_other": 0,
+      "offline_diagnosed_rows": 0,
+      "status": "ok",
+      "verdict": "정상",
+      "verdict_counts": {
+        "정상": 3
+      },
+      "gw_p95_median_ms": 0.055,
+      "ext_p95_median_ms": 0.074,
+      "gw_loss_avg_pct": 0.0,
+      "ext_loss_avg_pct": 0.0,
+      "dns_median_ms": 1.529,
+      "rssi_median_dbm": null,
+      "nearby_ap_median": null,
+      "icmp_gateway_suspect_rows": 0
+    },
+    {
+      "period": "exam",
+      "total_rows": 3,
+      "judged_rows": 3,
+      "excluded_login_required": 0,
+      "no_connection_rows": 0,
+      "no_connection_ratio_pct": 0.0,
+      "excluded_other": 0,
+      "offline_diagnosed_rows": 0,
+      "status": "ok",
+      "verdict": "정상",
+      "verdict_counts": {
+        "정상": 3
+      },
+      "gw_p95_median_ms": 0.033,
+      "ext_p95_median_ms": 0.506,
+      "gw_loss_avg_pct": 0.0,
+      "ext_loss_avg_pct": 0.0,
+      "dns_median_ms": 1.741,
+      "rssi_median_dbm": null,
+      "nearby_ap_median": null,
+      "icmp_gateway_suspect_rows": 0
+    }
+  ],
+  "limitation": "한계: 게이트웨이가 ICMP(ping) 응답의 우선순위를 낮추거나 제한하도록 설정돼 있으면, 실제 와이파이가 정상이어도 게이트웨이 ping이 느리게 나와 와이파이 구간 문제처럼 보일 수 있다. 가능하면 같은 구간의 유선 연결 측정값과 비교해 확인한다.",
+  "seats": [
+    "containerlab-h1"
+  ],
+  "oses": [
+    "linux"
+  ],
+  "warnings": [],
+  "by_seat": {}
+}
