@@ -1,0 +1,277 @@
+# 망이 설계대로 움직이는지 확인한다. 장비는 바꾸지 않는다. 실행: make verify
+#
+# 주소, VLAN, 이웃의 기대값은 host_vars에서 가져오고, "평소에 다니는 길"은
+# group_vars/lab.yml에 적어 둔다. 틀린 것은 problems에 모아 두었다가
+# 끝까지 확인한 뒤 한 번에 보여 주고 실패한다.
+#
+# STP, OSPF, BGP는 장비를 켠 뒤 자리 잡는 데 시간이 걸린다(STP만 해도 30초).
+# 그래서 맞을 때까지 최대 1분쯤 다시 확인한다.
+
+- name: 스위치 확인 (STP, VLAN)
+  hosts: switches
+  gather_facts: false
+  tasks:
+    - name: 문제 목록 비우기
+      ansible.builtin.set_fact:
+        problems: []
+
+    # 듣기(listening), 배우기(learning)는 STP가 아직 계산 중이라는 뜻이다
+    - name: STP 상태 읽기 (자리 잡을 때까지 기다림)
+      ansible.builtin.command: ip -d -j link show
+      register: stp_raw
+      until: >-
+        stp_raw.stdout | from_json | selectattr('linkinfo.info_slave_data.state', 'defined')
+        | selectattr('linkinfo.info_slave_data.state', 'in', ['listening', 'learning'])
+        | list | length == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+      failed_when: false
+
+    - name: STP 루트 브리지와 막힌 포트가 맞는가
+      vars:
+        links: "{{ stp_raw.stdout | from_json | selectattr('ifname', 'defined') }}"
+        br: >-
+          {{ links | selectattr('ifname', 'equalto', bridge.name)
+             | map(attribute='linkinfo.info_data') | first | default({}) }}
+        blocked: >-
+          {{ links | selectattr('master', 'defined') | selectattr('master', 'equalto', bridge.name)
+             | rejectattr('linkinfo.info_slave_data.state', 'equalto', 'forwarding')
+             | map(attribute='ifname') | sort }}
+        # 우선순위 값이 가장 작은 스위치가 루트가 되어야 한다
+        root_name: >-
+          {{ groups['switches'] | map('extract', hostvars) | sort(attribute='bridge.priority')
+             | map(attribute='inventory_hostname') | first }}
+        is_root: "{{ br.root_id is defined and br.root_id == br.bridge_id }}"
+      ansible.builtin.set_fact:
+        problems: "{{ problems + [inventory_hostname ~ ' STP: ' ~ item.msg] }}"
+      when: not item.ok
+      loop:
+        - ok: "{{ br.stp_state | default(0) == 1 }}"
+          msg: "{{ bridge.name }}의 STP가 꺼져 있다"
+        - ok: "{{ is_root == (inventory_hostname == root_name) }}"
+          msg: >-
+            루트 브리지는 {{ root_name }}이어야 한다.
+            지금 이 스위치는 루트가 {{ '맞다' if is_root else '아니다' }}
+        - ok: "{{ blocked == bridge.blocked_ports | sort }}"
+          msg: "막힌 포트가 다르다. 기대 {{ bridge.blocked_ports }} / 실제 {{ blocked }}"
+      loop_control:
+        label: "{{ item.msg }}"
+
+    - name: 포트별 VLAN 읽기
+      ansible.builtin.command: bridge -j vlan show
+      register: vlan_raw
+      changed_when: false
+
+    - name: VLAN이 host_vars와 같은가
+      vars:
+        found: >-
+          {{ vlan_raw.stdout | from_json | selectattr('ifname', 'equalto', item.name)
+             | map(attribute='vlans') | flatten }}
+        # 액세스 포트는 꼬리표 없이(PVID) VLAN 하나, 트렁크는 꼬리표를 달고 여러 개
+        tagged: "{{ found | rejectattr('flags', 'defined') | map(attribute='vlan') | sort }}"
+        untagged: >-
+          {{ found | selectattr('flags', 'defined') | selectattr('flags', 'contains', 'PVID')
+             | map(attribute='vlan') | sort }}
+        want_tagged: "{{ item.trunk | default([]) | sort }}"
+        want_untagged: "{{ [item.access] if item.access is defined else [] }}"
+      ansible.builtin.set_fact:
+        problems: >-
+          {{ problems + [inventory_hostname ~ ' VLAN: ' ~ item.name ~ ' 기대(트렁크 '
+             ~ want_tagged ~ ', 액세스 ' ~ want_untagged ~ ') 실제(트렁크 ' ~ tagged
+             ~ ', 액세스 ' ~ untagged ~ ')'] }}
+      when: tagged != want_tagged or untagged != want_untagged
+      loop: "{{ bridge.ports }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+- name: 라우터 확인 (OSPF, BGP)
+  hosts: routers
+  gather_facts: false
+  vars:
+    # 이웃의 host_vars 중 "나에게 prepend해서 보낸다"고 적힌 것
+    prepends: >-
+      {%- set out = [] -%}
+      {%- for n in (bgp.neighbors if bgp is defined else []) -%}
+      {%- for back in hostvars[n.name].bgp.neighbors -%}
+      {%- if back.name == inventory_hostname and back.prepend is defined -%}
+      {%- for prefix in back.advertise -%}
+      {%- set _ = out.append({'name': n.name, 'peer': n.address, 'prefix': prefix,
+      'want': ([n.asn] * (1 + back.prepend)) | join(' ')}) -%}
+      {%- endfor -%}{%- endif -%}{%- endfor -%}{%- endfor -%}
+      {{ out }}
+  tasks:
+    - name: 문제 목록 비우기
+      ansible.builtin.set_fact:
+        problems: []
+
+    - name: OSPF 이웃 읽기 (모두 FULL이 될 때까지 기다림)
+      ansible.builtin.command: vtysh -c "show ip ospf neighbor json"
+      register: ospf_raw
+      until: >-
+        ospf.neighbors | difference(
+          (ospf_raw.stdout | from_json).neighbors | dict2items
+          | selectattr('value.0.converged', 'equalto', 'Full') | map(attribute='key')
+        ) | length == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+      failed_when: false
+      when: ospf is defined
+
+    - name: OSPF 이웃이 모두 FULL인가
+      vars:
+        found: "{{ (ospf_raw.stdout | from_json).neighbors | default({}) }}"
+        state: "{{ found[item].0.nbrState if item in found else '없음' }}"
+      ansible.builtin.set_fact:
+        problems: >-
+          {{ problems + [inventory_hostname ~ ' OSPF: 이웃 ' ~ item
+             ~ '이 FULL이 아니다. 지금: ' ~ state] }}
+      when: not state.startswith('Full')
+      loop: "{{ ospf.neighbors if ospf is defined else [] }}"
+
+    - name: BGP 세션 읽기 (모두 Established가 될 때까지 기다림)
+      ansible.builtin.command: vtysh -c "show bgp ipv4 unicast summary json"
+      register: bgp_raw
+      until: >-
+        bgp.neighbors | map(attribute='address') | difference(
+          (bgp_raw.stdout | from_json).peers | default({}) | dict2items
+          | selectattr('value.state', 'equalto', 'Established') | map(attribute='key')
+        ) | length == 0
+      retries: 20
+      delay: 3
+      changed_when: false
+      failed_when: false
+      when: bgp is defined
+
+    - name: BGP 이웃이 모두 Established인가
+      vars:
+        peers: "{{ (bgp_raw.stdout | from_json).peers | default({}) }}"
+        state: "{{ peers[item.address].state if item.address in peers else '없음' }}"
+      ansible.builtin.set_fact:
+        problems: >-
+          {{ problems + [inventory_hostname ~ ' BGP: 이웃 ' ~ item.name ~ '(' ~ item.address
+             ~ ')가 Established가 아니다. 지금: ' ~ state] }}
+      when: state != 'Established'
+      loop: "{{ bgp.neighbors if bgp is defined else [] }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # prepend는 받는 쪽에서 보인다. 이웃이 나에게 prepend를 붙여 보내기로 했다면,
+    # 내 BGP 표에서 그 이웃의 AS 번호가 1 + prepend번 있어야 한다.
+    - name: 이웃이 붙인 AS-path prepend 읽기
+      ansible.builtin.command: vtysh -c "show bgp ipv4 unicast {{ item.prefix }} json"
+      register: prepend_raw
+      until: >-
+        (prepend_raw.stdout | from_json).paths | default([])
+        | selectattr('peer.peerId', 'equalto', item.peer)
+        | map(attribute='aspath.string') | list == [item.want]
+      retries: 5
+      delay: 3
+      changed_when: false
+      failed_when: false
+      loop: "{{ prepends }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.prefix }}"
+
+    - name: prepend 결과 모으기
+      vars:
+        got: >-
+          {{ (item.stdout | from_json).paths | default([])
+             | selectattr('peer.peerId', 'equalto', item.item.peer)
+             | map(attribute='aspath.string') | list }}
+      ansible.builtin.set_fact:
+        problems: >-
+          {{ problems + [inventory_hostname ~ ' 정책: ' ~ item.item.name ~ '에게 받은 '
+             ~ item.item.prefix ~ '의 AS-path가 "' ~ item.item.want ~ '"이 아니다. 실제: '
+             ~ (got | join(', ') or '없음')] }}
+      when: got != [item.item.want]
+      loop: "{{ prepend_raw.results }}"
+      loop_control:
+        label: "{{ item.item.name }} {{ item.item.prefix }}"
+
+- name: PC 확인 (ping, 평소 경로)
+  hosts: pcs
+  gather_facts: false
+  vars:
+    # 주소 -> 장비 이름. traceroute 결과를 읽기 쉽게 바꾸는 데 쓴다
+    names: >-
+      {%- set found = {} -%}
+      {%- for h in groups['lab'] -%}
+      {%- for i in hostvars[h].interfaces -%}
+      {%- for a in i.addresses | default([]) -%}
+      {%- set _ = found.update({a.split('/') | first: h}) -%}
+      {%- endfor -%}{%- endfor -%}{%- endfor -%}
+      {{ found }}
+  tasks:
+    - name: 문제 목록 비우기
+      ansible.builtin.set_fact:
+        problems: []
+
+    - name: 다른 모든 PC에 ping
+      vars:
+        address: "{{ hostvars[item].interfaces.0.addresses.0 | split('/') | first }}"
+      ansible.builtin.command: "ping -c 2 -W 1 {{ address }}"
+      register: ping_result
+      until: ping_result.rc == 0
+      retries: 5
+      delay: 2
+      changed_when: false
+      failed_when: false
+      loop: "{{ groups['pcs'] | difference([inventory_hostname]) }}"
+
+    - name: ping 결과 모으기
+      ansible.builtin.set_fact:
+        problems: "{{ problems + [inventory_hostname ~ ' ping: ' ~ item.item ~ '에 닿지 않는다'] }}"
+      when: item.rc != 0
+      loop: "{{ ping_result.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    # traceroute는 패킷이 지나간 라우터를 차례로 보여 준다
+    - name: 지나가는 길 확인 (평소에는 양방향 모두 r2-r3)
+      vars:
+        address: "{{ hostvars[item.to].interfaces.0.addresses.0 | split('/') | first }}"
+      ansible.builtin.command: "traceroute -n -q 1 -w 1 -m 6 {{ address }}"
+      register: trace_result
+      until: >-
+        trace_result.stdout | regex_findall('(?m)^ *[0-9]+ +([^ ]+)')
+        | map('extract', names) | list == item.via + [item.to]
+      retries: 5
+      delay: 3
+      changed_when: false
+      failed_when: false
+      loop: "{{ verify_paths | selectattr('from', 'equalto', inventory_hostname) }}"
+      loop_control:
+        label: "{{ item.from }} -> {{ item.to }}"
+
+    - name: 경로 결과 모으기
+      vars:
+        hops: "{{ item.stdout | regex_findall('(?m)^ *[0-9]+ +([^ ]+)') }}"
+        went: >-
+          {%- set out = [] -%}
+          {%- for hop in hops -%}{%- set _ = out.append(names.get(hop, hop)) -%}{%- endfor -%}
+          {{ out }}
+      ansible.builtin.set_fact:
+        problems: >-
+          {{ problems + [inventory_hostname ~ ' 경로: ' ~ item.item.to ~ '까지 기대 '
+             ~ (item.item.via + [item.item.to]) | join(' > ') ~ ' / 실제 ' ~ went | join(' > ')] }}
+      when: went != item.item.via + [item.item.to]
+      loop: "{{ trace_result.results }}"
+      loop_control:
+        label: "{{ item.item.to }}"
+
+- name: 결과
+  hosts: lab
+  gather_facts: false
+  tasks:
+    - name: 틀린 것이 하나도 없는가
+      vars:
+        all_problems: >-
+          {{ groups['lab'] | map('extract', hostvars) | selectattr('problems', 'defined')
+             | map(attribute='problems') | flatten }}
+      ansible.builtin.assert:
+        that: all_problems | length == 0
+        fail_msg: "{{ all_problems }}"
+        success_msg: "모두 정상"
+      run_once: true

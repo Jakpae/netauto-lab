@@ -40,3 +40,106 @@ jobs:
         run: |
           docker ps -a
           make status
+
+  ansible-lint:
+    name: yamllint와 ansible-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Ansible 설치
+        run: |
+          pip install -r ansible/requirements.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+      - run: make lint
+
+  labs:
+    name: 단계별 랩 (${{ matrix.lab }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      # 한 랩이 실패해도 나머지 결과를 본다
+      fail-fast: false
+      matrix:
+        lab: [01-basic, 02-vlan, 03-ospf, 04-bgp]
+    env:
+      CLAB_VERSION: 0.83.0
+      LAB: ${{ matrix.lab }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Containerlab 설치
+        run: bash -c "$(curl -fsSL https://get.containerlab.dev)" -- -v "$CLAB_VERSION"
+      - run: make lab LAB="$LAB"
+      - run: make test LAB="$LAB"
+      - name: 실패하면 상태 남기기
+        if: failure()
+        run: |
+          docker ps -a
+          make status LAB="$LAB"
+
+  netauto:
+    name: 최종 망 Ansible 배포와 검증
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLAB_VERSION: 0.83.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Containerlab 설치
+        run: bash -c "$(curl -fsSL https://get.containerlab.dev)" -- -v "$CLAB_VERSION"
+      - name: Ansible 설치
+        run: |
+          pip install -r ansible/requirements.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+      - run: make up
+      - run: make deploy
+      - name: 두 번째 deploy는 바꾸는 것이 없어야 한다
+        run: |
+          set -o pipefail
+          make deploy | tee deploy.log
+          grep -q 'changed=0' deploy.log
+          if grep -E 'changed=[1-9]' deploy.log; then exit 1; fi
+      - run: make verify
+      - name: 일부러 고장 내면 verify가 실패해야 한다 (r2의 local-preference 제거)
+        run: |
+          docker exec clab-netauto-r2 vtysh -c 'configure terminal' \
+            -c 'route-map R3-IN permit 10' -c 'no set local-preference'
+          docker exec clab-netauto-r2 vtysh -c 'clear bgp ipv4 unicast * soft'
+          if make verify > verify.log 2>&1; then
+            cat verify.log
+            echo "고장이 있는데 verify가 성공했다"
+            exit 1
+          fi
+          cat verify.log
+          # 다른 이유가 아니라 경로가 달라져서 실패했는지 본다
+          grep -q 'h1 경로' verify.log
+      - name: deploy로 고치고 다시 확인
+        run: |
+          make deploy
+          make verify
+      - run: make backup
+      - name: 실패하면 상태 남기기
+        if: failure()
+        run: |
+          docker ps -a
+          for n in r1 r2 r3; do
+            docker exec "clab-netauto-$n" vtysh -c 'show running-config' || true
+          done
+
+  probe:
+    name: probe 테스트
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install -r probe/requirements.txt pytest
+      - run: python -m pytest probe

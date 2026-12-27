@@ -1,0 +1,59 @@
+# r1: 사내망 게이트웨이, OSPF ABR(area 0과 1을 잇는 라우터)
+interfaces:
+  - name: lo
+    addresses: [1.1.1.1/32]
+    ospf:
+      area: 0
+  - name: eth1
+    description: r2 (OSPF area 0)
+    addresses: [10.0.12.1/30]
+    ospf:
+      area: 0
+  - name: eth2
+    description: r3 (eBGP 예비 경로)
+    addresses: [10.0.13.1/30]
+  - name: eth3
+    description: sw1 (802.1Q 트렁크)
+  # 트렁크 하나를 VLAN마다 나눠 쓰는 서브인터페이스. 각 VLAN의 게이트웨이다.
+  - name: eth3.10
+    description: VLAN 10 게이트웨이
+    vlan:
+      parent: eth3
+      id: 10
+    addresses: [10.10.10.1/24]
+    # passive: 이 네트워크를 OSPF로 알리되, PC 쪽으로 Hello는 보내지 않는다
+    ospf:
+      area: 1
+      passive: true
+  - name: eth3.20
+    description: VLAN 20 게이트웨이
+    vlan:
+      parent: eth3
+      id: 20
+    addresses: [10.10.20.1/24]
+    ospf:
+      area: 1
+      passive: true
+
+ospf:
+  router_id: 1.1.1.1
+  # OSPF 이웃이 되어야 하는 라우터의 router-id (verify가 확인한다)
+  neighbors: [2.2.2.2]
+
+bgp:
+  asn: 65001
+  router_id: 1.1.1.1
+  networks: [10.10.10.0/24, 10.10.20.0/24]
+  neighbors:
+    - name: r2
+      address: 2.2.2.2
+      asn: 65001
+      update_source: lo
+      next_hop_self: true
+    - name: r3
+      address: 10.0.13.2
+      asn: 65002
+      accept: [10.200.0.0/24]
+      advertise: [10.10.10.0/24, 10.10.20.0/24]
+      # 내 AS 번호를 2번 더 붙여 길어 보이게 한다. r3이 r2 쪽을 고르게 된다.
+      prepend: 2

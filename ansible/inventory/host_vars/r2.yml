@@ -1,0 +1,37 @@
+# r2: 외부(AS 65002)로 나가는 주 경로
+interfaces:
+  - name: lo
+    addresses: [2.2.2.2/32]
+    ospf:
+      area: 0
+  - name: eth1
+    description: r1 (OSPF area 0)
+    addresses: [10.0.12.2/30]
+    ospf:
+      area: 0
+  - name: eth2
+    description: r3 (eBGP 주 경로)
+    addresses: [10.0.23.1/30]
+
+ospf:
+  router_id: 2.2.2.2
+  neighbors: [1.1.1.1]
+
+bgp:
+  asn: 65001
+  router_id: 2.2.2.2
+  # VLAN 10, 20은 r1에게 iBGP로 받아 r3에 다시 알리므로 여기서 넣지 않는다
+  networks: []
+  neighbors:
+    - name: r1
+      address: 1.1.1.1
+      asn: 65001
+      update_source: lo
+      next_hop_self: true
+    - name: r3
+      address: 10.0.23.2
+      asn: 65002
+      accept: [10.200.0.0/24]
+      advertise: [10.10.10.0/24, 10.10.20.0/24]
+      # 기본값 100보다 높다. AS 65001 전체가 이 길로 나간다.
+      local_preference: 200

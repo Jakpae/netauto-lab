@@ -1,0 +1,13 @@
+# sw2: h3이 붙은 스위치
+bridge:
+  name: br0
+  priority: 32768
+  ports:
+    - name: eth1  # sw1
+      trunk: [10, 20]
+    - name: eth2  # sw1 (이중화)
+      trunk: [10, 20]
+    - name: eth3  # h3
+      access: 10
+  # sw1로 가는 두 줄의 비용이 같으면 상대 포트 번호가 큰 쪽을 막는다
+  blocked_ports: [eth2]

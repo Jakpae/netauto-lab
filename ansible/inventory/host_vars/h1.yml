@@ -1,0 +1,9 @@
+# h1: VLAN 10의 PC (sw1)
+interfaces:
+  - name: eth1
+    addresses: [10.10.10.11/24]
+
+# 모르는 주소는 모두 게이트웨이로 보낸다 (관리망 eth0이 아니라 eth1로 나간다)
+routes:
+  - dest: default
+    via: 10.10.10.1

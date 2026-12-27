@@ -1,0 +1,85 @@
+{# 라우터 설정. 값은 모두 inventory/host_vars/에서 온다. #}
+{# FRR은 eBGP 이웃에 정책(route-map)이 없으면 경로를 주고받지 않는다. #}
+{# 그래서 이웃마다 받을 것(IN)과 보낼 것(OUT)을 적은 route-map을 만든다. #}
+frr defaults traditional
+hostname {{ inventory_hostname }}
+log stdout
+service integrated-vtysh-config
+!
+{% for i in interfaces %}
+interface {{ i.name }}
+{% if i.description is defined %}
+ description {{ i.description }}
+{% endif %}
+{% for a in i.addresses | default([]) %}
+ ip address {{ a }}
+{% endfor %}
+{% if i.ospf is defined %}
+ ip ospf area {{ i.ospf.area }}
+{% if i.ospf.passive | default(false) %}
+ ip ospf passive
+{% endif %}
+{% endif %}
+exit
+!
+{% endfor %}
+{% if ospf is defined %}
+router ospf
+ ospf router-id {{ ospf.router_id }}
+exit
+!
+{% endif %}
+{% if bgp is defined %}
+{% set external = bgp.neighbors | rejectattr('asn', 'equalto', bgp.asn) | list %}
+router bgp {{ bgp.asn }}
+ bgp router-id {{ bgp.router_id }}
+{% for n in bgp.neighbors %}
+ neighbor {{ n.address }} remote-as {{ n.asn }}
+ neighbor {{ n.address }} description {{ n.name }}
+{% if n.update_source is defined %}
+ neighbor {{ n.address }} update-source {{ n.update_source }}
+{% endif %}
+ neighbor {{ n.address }} timers connect 5
+{% endfor %}
+ !
+ address-family ipv4 unicast
+{% for p in bgp.networks %}
+  network {{ p }}
+{% endfor %}
+{% for n in bgp.neighbors %}
+{% if n.next_hop_self | default(false) %}
+  neighbor {{ n.address }} next-hop-self
+{% endif %}
+{% if n in external %}
+  neighbor {{ n.address }} route-map {{ n.name | upper }}-IN in
+  neighbor {{ n.address }} route-map {{ n.name | upper }}-OUT out
+{% endif %}
+{% endfor %}
+ exit-address-family
+exit
+!
+{% for n in external %}
+{% for p in n.accept %}
+ip prefix-list {{ n.name | upper }}-IN seq {{ loop.index * 5 }} permit {{ p }}
+{% endfor %}
+{% for p in n.advertise %}
+ip prefix-list {{ n.name | upper }}-OUT seq {{ loop.index * 5 }} permit {{ p }}
+{% endfor %}
+!
+route-map {{ n.name | upper }}-IN permit 10
+ match ip address prefix-list {{ n.name | upper }}-IN
+{% if n.local_preference is defined %}
+ set local-preference {{ n.local_preference }}
+{% endif %}
+exit
+!
+route-map {{ n.name | upper }}-OUT permit 10
+ match ip address prefix-list {{ n.name | upper }}-OUT
+{% if n.prepend is defined %}
+ set as-path prepend {{ ([bgp.asn] * n.prepend) | join(' ') }}
+{% endif %}
+exit
+!
+{% endfor %}
+{% endif %}
+end

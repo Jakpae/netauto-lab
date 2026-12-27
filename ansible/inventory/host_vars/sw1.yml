@@ -1,0 +1,17 @@
+# sw1: r1과 맞닿은 스위치. 우선순위 값이 가장 작아 STP 루트 브리지가 된다.
+bridge:
+  name: br0
+  priority: 4096
+  ports:
+    - name: eth1  # r1
+      trunk: [10, 20]
+    - name: eth2  # sw2
+      trunk: [10, 20]
+    - name: eth3  # sw2 (이중화)
+      trunk: [10, 20]
+    - name: eth4  # h1
+      access: 10
+    - name: eth5  # h2
+      access: 20
+  # 평소 STP가 막는 포트 (verify가 확인한다). 루트 브리지는 막는 포트가 없다.
+  blocked_ports: []
