@@ -53,7 +53,7 @@ ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook ansible/playbooks/deploy.yml
 
 ## labs/04-bgp와 다른 점
 
-`labs/04-bgp`는 같은 망을 손으로 쓴 설정이다. 다음은 일부러 맞추지 않았다.
+`labs/04-bgp`는 같은 망을 장비별 설정 파일로 구성한다. 다음은 일부러 맞추지 않았다.
 
 - STP와 BGP 타이머: 랩은 장애 시험을 빨리 하려고 짧게 잡았고, 여기서는 STP는 커널 기본값,
   BGP는 연결 재시도 5초만 쓴다.
