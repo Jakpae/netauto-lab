@@ -1,0 +1,4 @@
+timestamp,period,seat,os,gateway_ip,external_host,gw_ping_avg_ms,gw_ping_median_ms,gw_ping_p95_ms,gw_ping_max_ms,gw_ping_loss_pct,ext_ping_avg_ms,ext_ping_median_ms,ext_ping_p95_ms,ext_ping_max_ms,ext_ping_loss_pct,dns_ms,portal_status,portal_http_status,rssi_dbm,wifi_channel,bssid_hash,nearby_ap_count,download_mbps,speed_test_status
+2026-12-27T14:53:10+00:00,exam,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.031,0.028,0.048,0.053,0.0,0.285,0.236,0.443,0.472,0.0,1.717,logged_in,204,,,,,,
+2026-12-27T14:53:15+00:00,exam,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.035,0.034,0.044,0.046,0.0,0.325,0.312,0.468,0.5,0.0,1.91,logged_in,204,,,,,,
+2026-12-27T14:53:19+00:00,exam,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.029,0.027,0.034,0.034,0.0,0.363,0.385,0.512,0.527,0.0,1.679,logged_in,204,,,,,,

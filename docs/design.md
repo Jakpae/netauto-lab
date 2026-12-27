@@ -60,6 +60,7 @@
 | `labs/02-vlan` | `vlan` | r1, sw1, sw2, h1~h3. VLAN, 트렁크, STP, VLAN 간 라우팅 |
 | `labs/03-ospf` | `ospf` | 라우터 3대 모두 OSPF, 다중 영역, 우회 경로 |
 | `labs/04-bgp` | `bgp` | 최종 망 전체를 손으로 쓴 설정으로 구성 |
+| `labs/05-congestion` | `congestion` | 04의 망에 지연·손실·혼잡을 만들어 probe 판정과 QoS 효과 확인 |
 | `topology` | `netauto` | 최종 망의 빈 장비. Ansible이 설정을 넣는다 |
 
 각 랩에는 `test.sh`가 있다. 떠 있는 랩을 확인하고, 하나라도 틀리면 0이 아닌 값으로 끝난다.
