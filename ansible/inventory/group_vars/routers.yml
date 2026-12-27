@@ -1,0 +1,9 @@
+# 라우터는 받은 패킷을 다른 인터페이스로 넘겨야 한다
+forwarding: true
+
+# 돌고 있는 설정과 파일을 비교하는 명령(뒤에 파일 이름을 붙인다)
+frr_compare: /usr/lib/frr/frr-reload.py --test
+# 비교 결과에서 다른 줄이 아닌 것: 빈 줄, 제목 줄, domainname 줄.
+# domainname은 FRR이 리눅스 커널의 값을 스스로 붙이는 것이라 지워지지 않는다
+# (WSL에서는 "localdomain"). 우리 설정이 아니므로 뺀다.
+frr_ignore: '^(Lines To (Add|Delete)|=+|no domainname .*)?$'

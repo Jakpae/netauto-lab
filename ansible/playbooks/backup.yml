@@ -1,0 +1,72 @@
+# 모든 장비의 지금 설정을 ansible/backups/<날짜-시각>/<장비>/에 저장한다.
+# 이 폴더는 git에 올리지 않는다. 실행: make backup
+
+# 모든 장비가 같은 폴더를 쓰도록 이름을 한 번만 정한다
+- name: 백업 폴더 이름 정하기
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: 저장할 폴더 이름 정하기
+      ansible.builtin.set_fact:
+        backup_dir: "{{ playbook_dir }}/../backups/{{ now(fmt='%Y%m%d-%H%M%S') }}"
+
+- name: 설정 백업
+  hosts: lab
+  gather_facts: false
+  vars:
+    linux_commands:
+      links.txt: ip -d link show
+      addresses.txt: ip addr show
+      routes.txt: ip route show
+    switch_commands:
+      vlans.txt: bridge vlan show
+      stp.txt: bridge -d link show
+    router_commands:
+      frr.conf: vtysh -c "show running-config no-header"
+    backup_commands: >-
+      {{ linux_commands
+         | combine(switch_commands if 'switches' in group_names else {})
+         | combine(router_commands if 'routers' in group_names else {}) }}
+  tasks:
+    # 데몬이 내려가 있으면 설정이 빠진 채로 저장되므로 실패로 끝낸다
+    - name: 라우팅 데몬 확인
+      ansible.builtin.command: vtysh -c "show daemons"
+      register: daemons
+      changed_when: false
+      failed_when: >-
+        (bgp is defined and 'bgpd' not in daemons.stdout)
+        or (ospf is defined and 'ospfd' not in daemons.stdout)
+      when: "'routers' in group_names"
+
+    - name: 장비에서 설정 읽기
+      ansible.builtin.command: "{{ item.value }}"
+      loop: "{{ backup_commands | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: backup_output
+      changed_when: false
+
+    - name: 장비별 폴더 만들기
+      ansible.builtin.file:
+        path: "{{ hostvars['localhost'].backup_dir }}/{{ inventory_hostname }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+
+    - name: 파일로 저장하기
+      ansible.builtin.copy:
+        content: "{{ item.stdout }}\n"
+        dest: "{{ hostvars['localhost'].backup_dir }}/{{ inventory_hostname }}/{{ item.item.key }}"
+        mode: "0644"
+      loop: "{{ backup_output.results }}"
+      loop_control:
+        label: "{{ item.item.key }}"
+      delegate_to: localhost
+
+- name: 결과
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: 저장한 곳 보여 주기
+      ansible.builtin.debug:
+        msg: "저장: {{ backup_dir | realpath }}"

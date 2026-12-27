@@ -1,0 +1,16 @@
+# sw2: h3이 붙은 스위치
+bridge:
+  name: br0
+  priority: 32768
+  ports:
+    - name: eth1  # sw1
+      trunk: [10, 20]
+      # STP 비용이 싼 쪽이 평소에 쓰이고, 비싼 쪽이 막힌다
+      cost: 10
+    - name: eth2  # sw1 (이중화)
+      trunk: [10, 20]
+      cost: 20
+    - name: eth3  # h3
+      access: 10
+  # sw1로 가는 두 줄 중 비용이 큰 eth2를 막는다
+  blocked_ports: [eth2]

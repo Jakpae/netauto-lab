@@ -1,0 +1,4 @@
+# verify.yml이 지금까지 모든 장비에서 찾은 문제
+all_problems: >-
+  {{ groups['lab'] | map('extract', hostvars) | selectattr('problems', 'defined')
+     | map(attribute='problems') | flatten }}

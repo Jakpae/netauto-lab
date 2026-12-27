@@ -1,0 +1,22 @@
+# 모든 장비 공통: 접속 방법과 기본값.
+# 주소, VLAN, 라우팅 값은 여기 두지 않는다. host_vars/가 유일한 원본이다.
+
+# SSH 대신 docker exec로 들어간다. Containerlab의 컨테이너 이름은 clab-<랩>-<장비>다.
+ansible_connection: community.docker.docker
+ansible_host: "clab-netauto-{{ inventory_hostname }}"
+
+# host_vars에 없으면 "없음"으로 본다. 장비에 남아 있으면 deploy가 지운다.
+interfaces: []
+routes: []
+bridge: {}
+forwarding: false
+
+# 평소에 패킷이 지나가야 하는 길(docs/design.md의 정책: 양방향 r2-r3).
+# verify.yml이 traceroute로 확인한다. 장비 설정이 아니라 "기대하는 결과"다.
+verify_paths:
+  - {from: h1, to: h4, via: [r1, r2, r3]}
+  - {from: h2, to: h4, via: [r1, r2, r3]}
+  - {from: h3, to: h4, via: [r1, r2, r3]}
+  - {from: h4, to: h1, via: [r3, r2, r1]}
+  - {from: h4, to: h2, via: [r3, r2, r1]}
+  - {from: h4, to: h3, via: [r3, r2, r1]}

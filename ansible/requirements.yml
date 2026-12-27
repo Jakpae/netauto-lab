@@ -1,0 +1,10 @@
+# docker exec로 장비에 접속하는 연결 플러그인.
+# Galaxy 서버가 멈춰도 설치되도록 GitHub의 버전 태그에서 바로 받는다.
+collections:
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 5.4.2
+  # community.docker가 필요로 하는 컬렉션
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5

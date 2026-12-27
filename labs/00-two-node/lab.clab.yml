@@ -1,4 +1,4 @@
-# 0주차: 라우터 2대를 eth1로 연결하고 ping 확인
+# 라우터 2대를 eth1로 연결하고 ping 확인
 name: two-node
 
 topology:

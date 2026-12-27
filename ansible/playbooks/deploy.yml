@@ -1,0 +1,66 @@
+# 모든 장비를 host_vars대로 맞춘다. 이미 맞으면 아무것도 바꾸지 않는다(changed=0).
+# 실행: make deploy
+
+- name: 인터페이스, VLAN, 주소, 정적 경로
+  hosts: lab
+  gather_facts: false
+  tasks:
+    - name: 리눅스 네트워크를 host_vars와 맞추기
+      netauto_linux:
+        interfaces: "{{ interfaces }}"
+        bridge: "{{ bridge }}"
+        routes: "{{ routes }}"
+        forwarding: "{{ forwarding }}"
+
+- name: 라우팅 (FRR)
+  hosts: routers
+  gather_facts: false
+  tasks:
+    - name: FRR 데몬이 켜질 때까지 기다리기
+      ansible.builtin.command: vtysh -c "show daemons"
+      register: frr_daemons
+      until: "'bgpd' in frr_daemons.stdout and 'ospfd' in frr_daemons.stdout"
+      retries: 30
+      delay: 1
+      # 읽기만 하는 명령이라 장비가 바뀌지 않는다. --check에서도 실행한다
+      changed_when: false
+      check_mode: false
+
+    # 문법이 틀리면 파일을 바꾸지 않는다. 라우터가 다시 켜져도 옛 설정으로 뜬다.
+    - name: 설정 파일 만들기
+      ansible.builtin.template:
+        src: "{{ (playbook_dir | dirname, 'templates', 'frr.conf.j2') | path_join }}"
+        dest: /etc/frr/frr.conf
+        mode: "0644"
+        validate: vtysh -C -f %s
+
+    # 파일이 그대로여도 누가 vtysh로 설정을 바꿨을 수 있다.
+    # 그래서 파일이 아니라 지금 돌고 있는 설정과 비교한다.
+    - name: 돌고 있는 설정과 파일 비교하기
+      ansible.builtin.command: "{{ frr_compare }} /etc/frr/frr.conf"
+      register: frr_diff
+      changed_when: false
+      check_mode: false
+
+    # 다른 줄만 넣고 뺀다. FRR을 다시 켜지 않으므로 다른 이웃은 끊기지 않는다.
+    - name: 다른 부분만 적용하기
+      ansible.builtin.command: /usr/lib/frr/frr-reload.py --reload --stdout /etc/frr/frr.conf
+      when: frr_diff.stdout_lines | reject('match', frr_ignore) | list | length > 0
+      changed_when: true
+
+    # 위 작업은 --check에서 건너뛰므로, 적용할 것이 있으면 따로 알려 준다
+    - name: 적용할 줄 보여 주기 (--check)
+      ansible.builtin.debug:
+        msg: "{{ frr_diff.stdout_lines }}"
+      changed_when: true
+      when: ansible_check_mode and frr_diff.stdout_lines | reject('match', frr_ignore) | list | length > 0
+
+    # --check에서는 적용하지 않으므로 다른 것이 남아 있는 것이 정상이다
+    - name: 적용한 뒤 다시 비교하기
+      ansible.builtin.command: "{{ frr_compare }} /etc/frr/frr.conf"
+      register: frr_left
+      changed_when: false
+      when: not ansible_check_mode
+      failed_when: >-
+        frr_left.rc != 0
+        or frr_left.stdout_lines | reject('match', frr_ignore) | list | length > 0

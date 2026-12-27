@@ -1,0 +1,5 @@
+# Ansible을 돌리는 쪽(WSL, CI)에 설치하는 파이썬 패키지.
+# ansible-core 2.19는 Debian 12의 파이썬 3.11에서 도는 마지막 버전대다.
+ansible-core==2.19.15
+ansible-lint==26.11.1
+yamllint==1.38.0

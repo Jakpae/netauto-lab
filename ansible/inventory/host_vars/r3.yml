@@ -1,0 +1,29 @@
+# r3: 외부 AS 65002의 라우터
+interfaces:
+  - name: lo
+    addresses: [3.3.3.3/32]
+  - name: eth1
+    description: r1 (eBGP 예비 경로)
+    addresses: [10.0.13.2/30]
+  - name: eth2
+    description: r2 (eBGP 주 경로)
+    addresses: [10.0.23.2/30]
+  - name: eth3
+    description: h4 (외부 서버)
+    addresses: [10.200.0.1/24]
+
+bgp:
+  asn: 65002
+  router_id: 3.3.3.3
+  networks: [10.200.0.0/24]
+  neighbors:
+    - name: r1
+      address: 10.0.13.1
+      asn: 65001
+      accept: [10.10.10.0/24, 10.10.20.0/24]
+      advertise: [10.200.0.0/24]
+    - name: r2
+      address: 10.0.23.1
+      asn: 65001
+      accept: [10.10.10.0/24, 10.10.20.0/24]
+      advertise: [10.200.0.0/24]
