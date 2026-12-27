@@ -37,7 +37,7 @@ python3 -m pip install -r probe/requirements.txt
 
 ## 맥북(macOS)에서 첫 측정
 
-> **주의:** macOS 실기에서는 아직 실행해 확인하지 않았다. 아래 명령은 코드 구조와 macOS 명령 출력 예시를 기준으로 작성했다. 첫 실행 후 `route`, `ping`, `system_profiler` 출력 형식이 실제 macOS 버전과 맞는지 확인한다.
+> **확인 범위:** 맥북 한 대에서 실행해 게이트웨이·외부 ping, DNS, 로그인 상태, SNR, 주변 AP 개수가 기록되는 것을 확인했다. macOS 버전에 따라 명령 출력이 다를 수 있으니 첫 실행 뒤 값이 채워졌는지 본다.
 
 1. 방학 기간, 같은 자리에서 시험 측정을 1회 실행한다. 기본 ping은 대상당 20회이며, 정상 응답 시 약 20초 걸린다(전부 응답이 없으면 응답 제한 시간에 따라 최대 약 69초까지 걸릴 수 있다).
 
@@ -105,6 +105,51 @@ sudo systemctl enable --now netauto-probe.timer
 systemctl list-timers netauto-probe.timer
 ```
 
+### 라즈베리 파이 와이파이 절전 끄기
+
+와이파이 절전(`power_save on`)이 켜져 있으면 무선 칩이 잠들었다 깨어나면서 ping이 실제보다 느리게 보일 수 있다. `measure.py`는 절전 상태를 바꾸지 않고 읽기만 하며, `on`이면 실행 요약에 한 번 안내한다.
+
+지금 바로 끄기(재부팅하면 원래대로 돌아갈 수 있다):
+
+```bash
+sudo iw dev wlan0 set power_save off
+iw dev wlan0 get power_save   # Power save: off 확인
+```
+
+재부팅 뒤에도 유지하기:
+
+- **Raspberry Pi OS Bookworm 이후(NetworkManager 사용):** `/etc/NetworkManager/conf.d/powersave.conf` 파일을 만들어 아래 내용을 적고 `sudo systemctl restart NetworkManager`를 실행한다.
+
+```ini
+[connection]
+wifi.powersave = 2
+```
+
+  (`2`는 절전 끔, `3`은 절전 켬이다.)
+
+- **구버전 Raspberry Pi OS(dhcpcd 사용):** 부팅 시 `iw dev wlan0 set power_save off`를 실행하는 `systemd` 서비스(`/etc/systemd/system/wifi-powersave-off.service`)를 등록한다.
+
+```ini
+[Unit]
+Description=Disable WiFi Power Saving
+After=sys-subsystem-net-devices-wlan0.device
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/iw dev wlan0 set power_save off
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+  ```bash
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now wifi-powersave-off.service
+  ```
+
+> **주의:** 라즈베리 파이 실기에서는 아직 확인하지 않았다. 재부팅 뒤 `iw dev wlan0 get power_save`로 `off`가 유지되는지 직접 확인한다.
+
 ## 판정과 그래프
 
 ### 판정 (`diagnose.py`)
@@ -120,6 +165,8 @@ python3 probe/diagnose.py probe/data/measurements.csv --json
 - **기준값 계산:** 방학(`vacation`)의 로그인 상태(`logged_in`) 행 분포만 사용한다.
 - **표본 부족 보류:** 방학 유효 표본이나 해당 시기의 판정 대상 표본이 `--min-samples`(기본 20건)보다 적으면 **표본 부족으로 판정 보류**를 출력한다.
 - **`login_required` 제외:** 로그인이 풀린 행(`login_required`)은 기준값 계산과 시기별 비교에서 뺀다.
+- **무선 혼잡 참고 지표:** 시기별로 `channel_util_pct`, `ap_station_count`, `snr_db`의 중앙값과 값이 있는 표본 수(`n`)를 함께 보여 준다(JSON 포함). 판정 규칙과 기준값은 바꾸지 않으며 참고 정보로만 쓴다.
+- **절전 상태 경고:** 데이터에 `wifi_power_save=on`이 있거나 `on`/`off`가 섞여 있으면 ping이 실제보다 느리게 보여 비교가 왜곡될 수 있다고 경고한다.
 - **`offline` 장애 보존:** 혼잡으로 포털 확인만 시간 초과된 장애가 통계에서 빠지지 않도록 `offline` 행을 모두 제외하지 않고 ping 결과로 판정한다.
   - 게이트웨이 ping과 외부 ping이 모두 느리거나 실패 → `와이파이 구간`
   - 게이트웨이 ping은 정상인데 외부 ping만 느리거나 실패 → `학교망·외부 회선`
@@ -183,12 +230,24 @@ python3 probe/plot.py probe/data/measurements.csv --output-dir probe/output
 | `nearby_ap_count` | 주변에서 감지된 AP 개수 |
 | `download_mbps` | 속도 측정을 켰을 때의 다운로드 속도 (Mbps, 기본 빈칸) |
 | `speed_test_status` | 속도 측정 시도 결과 (`ok`, `failed`, 시도 안 함이면 빈칸) |
+| `noise_dbm` | 잡음 세기 (dBm). Linux는 `iw dev <if> survey dump`의 `[in use]` 채널, macOS는 `system_profiler`의 `Signal / Noise`. `0`, `-256`, `-128` 등 잘못된 값은 버림 |
+| `snr_db` | 신호 대 잡음비 (`rssi_dbm - noise_dbm`, dB). 두 값이 모두 유효할 때만 계산 |
+| `channel_util_pct` | 연결된 AP(`-- associated`)의 BSS Load 채널 사용률 (`n/255`를 `%`로 변환). Linux `scan dump`의 `last seen`이 60초를 넘거나 없으면 빈칸 |
+| `ap_station_count` | 연결된 AP(`-- associated`)의 BSS Load 접속 기기 수. 다른 AP의 값은 읽지도 저장하지도 않음 |
+| `wifi_power_save` | 와이파이 절전 상태 (`on` / `off`). Linux는 `iw dev <if> get power_save` |
 
 권한이 없거나 유선 환경이라 읽지 못한 값은 빈칸으로 남기고 측정은 계속한다.
+
+### 옛 CSV 호환
+
+- 기존 CSV 머리글이 현재 열 목록의 부분집합이면 측정 결과를 쓰기 전에 `.bak` 사본을 남기고, 임시 파일과 `os.replace`로 새 머리글에 맞춰 안전하게 변환한 뒤 이어 쓴다. 옛 행의 새 열은 빈칸으로 채운다.
+- 알 수 없는 열 이름이나 중복 열이 있는 CSV는 원본을 건드리지 않고 측정 전에 오류로 종료한다.
+- `diagnose.py`와 `plot.py`는 새 열이 없는 옛 CSV(`labs/05-congestion/results/*/probe*.csv` 포함)도 그대로 읽는다.
 
 ## 개인정보와 안전 원칙
 
 - 주변 AP의 **SSID 이름**과 다른 사람의 **MAC 주소**는 저장도 출력도 하지 않는다. 개수(`nearby_ap_count`)만 센다.
+- `scan dump` 출력은 메모리에서만 읽고, 다른 AP의 SSID·BSSID·BSS Load(기기 수·채널 사용률)는 저장도 출력도 하지 않는다.
 - 연결된 AP의 BSSID도 원본 주소 대신 12자리 SHA-256 해시(`bssid_hash`)만 저장한다.
 - **`bssid_hash`는 가명 처리다:** 솔트 없는 SHA-256 앞 12자리이고, MAC 주소(특히 제조사 OUI) 공간은 크지 않아 무차별 대입으로 원래 주소를 추측할 수 있다. 따라서 되돌릴 수 없는 익명화가 아니라 **가명 처리(pseudonymization)**로 취급하고, 원본 CSV는 `.gitignore`로 저장소에 올리지 않는다.
 - 다른 사람의 통신 패킷은 캡처하지 않는다.
@@ -202,8 +261,12 @@ python3 probe/plot.py probe/data/measurements.csv --output-dir probe/output
 - **DNS 캐시 영향:** `dns_ms`는 운영체제, 공유기, 학교 DNS 서버의 캐시 상태(캐시 적중/미스)에 크게 좌우되므로, 값의 변화만으로 DNS 장애를 단정하지 않고 추세와 실패 여부를 함께 본다.
 - **주변 AP 개수 기준 차이:** `nearby_ap_count`는 운영체제와 도구마다 세는 단위가 다를 수 있다. Linux(`nmcli`, `iw`)는 보통 BSSID(라디오) 단위로 세고, macOS(`system_profiler`)는 출력 항목(SSID 묶음 또는 `<redacted>` 항목) 단위로 세므로 서로 다른 OS의 숫자를 직접 비교하지 않는다.
 - **캡티브 포털:** `http://connectivitycheck.gstatic.com/generate_204`에 204가 아닌 응답이 오면 로그인 필요(`login_required`)로 기록한다. `login_required` 행만 비교에서 제외하고, 시간 초과 등 `offline` 행은 장애 누락을 막기 위해 ping 결과로 판정하거나 게이트웨이 미탐지 시 `연결 없음`으로 따로 센다.
-- **macOS 실기 미확인:** 이 문서 작성 시점에 macOS 실기 시험은 하지 못했다. Linux 컨테이너와 모의 출력 단위 시험으로 동작을 확인했다.
-- **Linux 컨테이너 환경:** 일반 Docker 컨테이너는 무선 장치가 없으므로 `rssi_dbm`, `wifi_channel`, `bssid_hash`, `nearby_ap_count`는 빈칸으로 기록된다.
+- **macOS 확인 범위:** 맥북 한 대에서 기본 측정만 확인했다. 다른 macOS 버전, 반복 측정, 속도 측정은 실기에서 확인하지 못했다.
+- **macOS 무선 혼잡 정보 한계:** macOS에서는 비권한 기본 명령(`system_profiler SPAirPortDataType`) 출력에 BSS Load(채널 사용률·접속 기기 수)와 절전 상태가 없으므로 `channel_util_pct`, `ap_station_count`, `wifi_power_save`는 빈칸으로 둔다.
+- **실제 무선 장비 미확인:** 라즈베리 파이 등 실제 Linux 무선 장비에서는 아직 실행해 확인하지 못했다. `iw` 공식 소스(`scan.c`, `survey.c`, `ps.c`)와 공식 문서 형식에 맞춘 모의 출력 단위 시험 및 무선 장치 없는 Docker 컨테이너로만 확인했다.
+- **BSS Load와 `scan dump` 한계:** AP가 BSS Load를 알리지 않거나, 드라이버의 `scan dump` 결과가 오래되었거나(60초 초과), 권한이 없으면 `channel_util_pct`, `ap_station_count`는 빈칸으로 남는다. NetworkManager를 쓰면 `nmcli`가 필요할 때 새로 스캔하므로 그 뒤에 `scan dump`를 읽는다. `systemd` 서비스로 돌릴 때는 `nmcli`에 스캔 권한이 없을 수 있으니, 첫 측정에서 두 열이 채워지는지 확인한다. 새 스캔은 채널을 옮겨 다녀 ping을 느리게 할 수 있어 ping이 끝난 뒤에만 하고, 예비 주변 AP 수 확인용 `iw ... scan`도 ping이 모두 끝난 뒤에만(권한이 있을 때만) 시도한다.
+- **잡음 값 미지원:** 무선 드라이버가 `survey dump`의 `[in use]` 채널 잡음(`noise`)을 지원하지 않거나 `0`, `-256` 같은 잘못된 값을 주면 `noise_dbm`과 `snr_db`는 빈칸으로 남는다.
+- **Linux 컨테이너 환경:** 일반 Docker 컨테이너는 무선 장치가 없으므로 무선 관련 열(`rssi_dbm`, `wifi_channel`, `bssid_hash`, `nearby_ap_count`, `noise_dbm`, `snr_db`, `channel_util_pct`, `ap_station_count`, `wifi_power_save`)은 빈칸으로 기록된다.
 - **예시 데이터:** `probe/examples/virtual_sample.csv`는 코드 검증과 사용 예시를 위해 만든 **가상 데이터**다. 실제 도서관 상태에 대한 근거로 쓰지 않는다.
 
 ## 단위 시험
