@@ -106,6 +106,12 @@ class PeriodSummary:
     rssi_median_dbm: float | None
     nearby_ap_median: float | None
     icmp_gateway_suspect_rows: int
+    channel_util_median_pct: float | None = None
+    channel_util_count: int = 0
+    ap_station_count_median: float | None = None
+    ap_station_count_count: int = 0
+    snr_median_db: float | None = None
+    snr_count: int = 0
 
 
 def compute_percentile(values: Sequence[float], pct: float) -> float:
@@ -203,6 +209,17 @@ def detect_mixed_conditions(
         warnings.append(
             f"여러 운영체제({', '.join(oses)}) 데이터가 섞여 있다. "
             "OS마다 ping/무선 측정 방식이 다를 수 있으므로 같은 장비·OS끼리 비교한다."
+        )
+    power_saves = sorted({v.lower() for v in _distinct_values(rows, "wifi_power_save")})
+    if "on" in power_saves and "off" in power_saves:
+        warnings.append(
+            "와이파이 절전(wifi_power_save) 상태가 on과 off로 섞여 있다. "
+            "절전 모드가 켜져 있으면 ping이 실제보다 느리게 보여 비교가 왜곡될 수 있다."
+        )
+    elif "on" in power_saves:
+        warnings.append(
+            "와이파이 절전(wifi_power_save)이 on인 측정값이 포함되어 있다. "
+            "절전 모드가 ping을 실제보다 느리게 보이게 해 비교가 왜곡될 수 있다."
         )
     return seats, oses, warnings
 
@@ -529,6 +546,9 @@ def _diagnose_single_group(
         dns_vals: list[float] = []
         rssi_vals: list[float] = []
         ap_vals: list[float] = []
+        channel_util_vals: list[float] = []
+        ap_station_vals: list[float] = []
+        snr_vals: list[float] = []
 
         for row in p_rows:
             portal = (row.get("portal_status") or "").strip()
@@ -557,6 +577,9 @@ def _diagnose_single_group(
             dns_val = _to_float(row.get("dns_ms"))
             rssi_val = _to_float(row.get("rssi_dbm"))
             ap_val = _to_float(row.get("nearby_ap_count"))
+            channel_util_val = _to_float(row.get("channel_util_pct"))
+            ap_station_val = _to_float(row.get("ap_station_count"))
+            snr_val = _to_float(row.get("snr_db"))
 
             if gw_lat is not None:
                 gw_lats.append(gw_lat)
@@ -572,6 +595,12 @@ def _diagnose_single_group(
                 rssi_vals.append(rssi_val)
             if ap_val is not None:
                 ap_vals.append(ap_val)
+            if channel_util_val is not None:
+                channel_util_vals.append(channel_util_val)
+            if ap_station_val is not None:
+                ap_station_vals.append(ap_station_val)
+            if snr_val is not None:
+                snr_vals.append(snr_val)
 
         judged_rows = len(p_rows) - excluded_login - no_connection - excluded_other
         total_in_period = len(p_rows)
@@ -605,6 +634,12 @@ def _diagnose_single_group(
                 rssi_median_dbm=_median_or_none(rssi_vals),
                 nearby_ap_median=_median_or_none(ap_vals),
                 icmp_gateway_suspect_rows=icmp_suspect,
+                channel_util_median_pct=_median_or_none(channel_util_vals),
+                channel_util_count=len(channel_util_vals),
+                ap_station_count_median=_median_or_none(ap_station_vals),
+                ap_station_count_count=len(ap_station_vals),
+                snr_median_db=_median_or_none(snr_vals),
+                snr_count=len(snr_vals),
             )
         )
 
@@ -637,6 +672,9 @@ def diagnose_dataset(
     result = _diagnose_single_group(rows, min_samples=min_samples)
     result["seats"] = seats
     result["oses"] = oses
+    result["wifi_power_save_modes"] = sorted(
+        {v.lower() for v in _distinct_values(rows, "wifi_power_save")}
+    )
     result["warnings"] = warnings
 
     if not seat_selected and len(seats) > 1:
@@ -711,6 +749,17 @@ def _format_group_report(result: dict[str, Any], header: str | None = None) -> l
         if item["rssi_median_dbm"] is not None or item["nearby_ap_median"] is not None:
             lines.append(
                 f"  무선(중앙값): 신호 {item['rssi_median_dbm']} dBm, 주변 AP {item['nearby_ap_median']}개"
+            )
+        if (
+            item["channel_util_count"] > 0
+            or item["ap_station_count_count"] > 0
+            or item["snr_count"] > 0
+        ):
+            lines.append(
+                "  무선 혼잡 참고(중앙값, 판정 미반영): "
+                f"채널 사용률 {item['channel_util_median_pct']}% (n={item['channel_util_count']}), "
+                f"접속 기기 수 {item['ap_station_count_median']}대 (n={item['ap_station_count_count']}), "
+                f"SNR {item['snr_median_db']} dB (n={item['snr_count']})"
             )
         if item["verdict_counts"]:
             counts_str = ", ".join(

@@ -23,10 +23,12 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable, Sequence
 import urllib.error
@@ -54,9 +56,12 @@ DEFAULT_SPEED_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB
 HARD_SPEED_MAX_BYTES = 5 * 1024 * 1024  # 5 MiB 상한
 MIN_SPEED_INTERVAL_SEC = 300.0  # 최소 5분 간격
 
+# scan dump에 저장된 BSS Load가 이 시간보다 오래되었으면 빈칸으로 둔다.
+MAX_SCAN_AGE_SEC = 60.0
+
 VALID_PERIODS = ("vacation", "semester", "exam")
 
-CSV_COLUMNS = [
+LEGACY_CSV_COLUMNS = [
     "timestamp",
     "period",
     "seat",
@@ -83,6 +88,16 @@ CSV_COLUMNS = [
     "download_mbps",
     "speed_test_status",
 ]
+
+NEW_CSV_COLUMNS = [
+    "noise_dbm",
+    "snr_db",
+    "channel_util_pct",
+    "ap_station_count",
+    "wifi_power_save",
+]
+
+CSV_COLUMNS = [*LEGACY_CSV_COLUMNS, *NEW_CSV_COLUMNS]
 
 # 출력에서 MAC 주소 형식을 찾을 때 쓴다(연결된 AP의 BSSID를 즉시 해시하기 위한 용도).
 _MAC_RE = re.compile(r"(?:[0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2}")
@@ -113,6 +128,41 @@ class WifiInfo:
     wifi_channel: int | None = None
     bssid_hash: str | None = None
     nearby_ap_count: int | None = None
+    noise_dbm: int | None = None
+    snr_db: int | None = None
+    channel_util_pct: float | None = None
+    ap_station_count: int | None = None
+    wifi_power_save: str | None = None
+
+
+def _validate_noise_dbm(value: int | None) -> int | None:
+    """잡음 세기(dBm)가 유효한 음수 범위인지 검사한다.
+
+    드라이버 미지원 시 0이나 -256 같은 잘못된 값이 나올 수 있으므로 버린다.
+    """
+    if value is None:
+        return None
+    if -127 <= value < 0:
+        return value
+    return None
+
+
+def _compute_snr_db(rssi_dbm: int | None, noise_dbm: int | None) -> int | None:
+    """신호 세기와 잡음 세기가 모두 있을 때만 SNR(dB)을 계산한다."""
+    if rssi_dbm is None or noise_dbm is None:
+        return None
+    return rssi_dbm - noise_dbm
+
+
+def _current_boottime_sec() -> float | None:
+    """Linux CLOCK_BOOTTIME 값을 초 단위로 돌려준다. 지원하지 않으면 None."""
+    clock_id = getattr(time, "CLOCK_BOOTTIME", None)
+    if clock_id is None:
+        return None
+    try:
+        return time.clock_gettime(clock_id)
+    except OSError:
+        return None
 
 
 CommandRunner = Callable[[Sequence[str], float], subprocess.CompletedProcess[str]]
@@ -508,6 +558,139 @@ def parse_linux_iw_link(output: str) -> tuple[int | None, int | None, str | None
     return rssi_dbm, channel, bssid_hashed
 
 
+def parse_linux_iw_power_save(output: str) -> str | None:
+    """Linux `iw dev <iface> get power_save` 출력에서 on/off 상태를 읽는다.
+
+    형식 근거: iw 소스 ps.c (`Power save: on` / `Power save: off`).
+    """
+    match = re.search(r"^\s*Power save:\s*(on|off)\s*$", output, re.IGNORECASE | re.MULTILINE)
+    if not match:
+        return None
+    return match.group(1).lower()
+
+
+def parse_linux_iw_survey_noise(output: str) -> int | None:
+    """Linux `iw dev <iface> survey dump`에서 `[in use]` 채널의 잡음(dBm)을 읽는다.
+
+    형식 근거: iw 소스 survey.c (`frequency:\t\t\t%u MHz [in use]`, `noise:\t\t\t\t%d dBm`).
+    0, -256 같은 잘못된 값은 버린다.
+    """
+    in_use = False
+    for line in output.splitlines():
+        stripped = line.strip()
+        lower = stripped.lower()
+        if lower.startswith("survey data from "):
+            in_use = False
+            continue
+        if lower.startswith("frequency:"):
+            in_use = "[in use]" in lower
+            continue
+        if in_use and lower.startswith("noise:"):
+            match = re.search(r"noise:\s*(-?\d+)\s*dBm\b", stripped, re.IGNORECASE)
+            if match:
+                return _validate_noise_dbm(int(match.group(1)))
+            return None
+    return None
+
+
+def parse_linux_iw_associated_bss_load(
+    output: str,
+    *,
+    max_age_sec: float = MAX_SCAN_AGE_SEC,
+    boottime_sec: float | None = None,
+) -> tuple[float | None, int | None]:
+    """Linux `iw dev <iface> scan dump`에서 `-- associated` 블록의 BSS Load만 읽는다.
+
+    형식 근거: iw 소스 scan.c (`print_bss_load`: `* station count: %d`,
+    `* channel utilisation: %d/255`, `last seen: %d ms ago` 또는 `[boottime]`).
+    다른 AP 블록의 SSID·BSSID·BSS Load는 읽지도 저장하지도 않는다.
+    """
+    in_assoc = False
+    in_bss_load = False
+    seen_ms_ago: int | None = None
+    seen_boottime_s: float | None = None
+    station_count: int | None = None
+    channel_util_pct: float | None = None
+
+    for line in output.splitlines():
+        if line.startswith("BSS "):
+            if in_assoc:
+                break
+            if "-- associated" in line:
+                in_assoc = True
+                in_bss_load = False
+                bt_match = re.search(
+                    r"last seen:\s*(\d+(?:\.\d+)?)s\s+\[boottime\]",
+                    line,
+                    re.IGNORECASE,
+                )
+                if bt_match:
+                    seen_boottime_s = float(bt_match.group(1))
+            continue
+
+        if not in_assoc:
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        ms_match = re.match(r"^last seen:\s*(\d+)\s*ms\s+ago\b", stripped, re.IGNORECASE)
+        if ms_match:
+            seen_ms_ago = int(ms_match.group(1))
+            in_bss_load = False
+            continue
+
+        bt_match = re.match(
+            r"^last seen:\s*(\d+(?:\.\d+)?)s\s+\[boottime\]",
+            stripped,
+            re.IGNORECASE,
+        )
+        if bt_match:
+            seen_boottime_s = float(bt_match.group(1))
+            in_bss_load = False
+            continue
+
+        if stripped.lower() == "bss load:":
+            in_bss_load = True
+            continue
+
+        if in_bss_load:
+            if not stripped.startswith("*"):
+                in_bss_load = False
+                continue
+            sta_match = re.match(r"^\*\s*station\s+count:\s*(\d+)\s*$", stripped, re.IGNORECASE)
+            if sta_match:
+                candidate = int(sta_match.group(1))
+                if 0 <= candidate <= 65535:
+                    station_count = candidate
+                continue
+            util_match = re.match(
+                r"^\*\s*channel\s+utilisation:\s*(\d+)/255\s*$",
+                stripped,
+                re.IGNORECASE,
+            )
+            if util_match:
+                raw_util = int(util_match.group(1))
+                if 0 <= raw_util <= 255:
+                    channel_util_pct = round((raw_util / 255.0) * 100.0, 2)
+                continue
+
+    if not in_assoc:
+        return None, None
+
+    age_sec: float | None = None
+    if seen_ms_ago is not None:
+        age_sec = seen_ms_ago / 1000.0
+    elif seen_boottime_s is not None and boottime_sec is not None:
+        age_sec = boottime_sec - seen_boottime_s
+
+    if age_sec is None or age_sec < 0 or age_sec > max_age_sec:
+        return None, None
+
+    return channel_util_pct, station_count
+
+
 def count_linux_iw_scan_aps(output: str) -> int | None:
     """Linux `iw dev <iface> scan [dump]` 출력에서 주변 AP 개수만 센다.
 
@@ -590,11 +773,13 @@ def parse_macos_wdutil_info(output: str) -> tuple[int | None, int | None, str | 
 
 
 def parse_macos_system_profiler(output: str) -> WifiInfo:
-    """macOS `system_profiler SPAirPortDataType` 출력에서 신호·채널·주변 AP 개수를 뽑는다.
+    """macOS `system_profiler SPAirPortDataType` 출력에서 신호·잡음·채널·주변 AP 개수를 뽑는다.
 
     주변 네트워크 이름은 저장하지 않고 항목 개수만 센다.
+    채널 사용률, 접속 기기 수, 절전 상태는 비권한 기본 출력에 없으므로 빈칸으로 둔다.
     """
     rssi_dbm: int | None = None
+    noise_dbm: int | None = None
     channel: int | None = None
     bssid_hashed: str | None = None
     nearby_count: int | None = None
@@ -622,9 +807,15 @@ def parse_macos_system_profiler(output: str) -> WifiInfo:
 
         if in_current:
             if stripped.startswith("Signal / Noise:"):
-                match = re.search(r"(-?\d+)\s*dBm", stripped)
+                match = re.search(
+                    r"Signal\s*/\s*Noise:\s*(-?\d+)\s*dBm(?:\s*/\s*(-?\d+)\s*dBm)?",
+                    stripped,
+                    re.IGNORECASE,
+                )
                 if match:
                     rssi_dbm = int(match.group(1))
+                    if match.group(2) is not None:
+                        noise_dbm = _validate_noise_dbm(int(match.group(2)))
             elif stripped.startswith("Channel:"):
                 match = re.search(r"Channel:\s*(\d+)", stripped)
                 if match:
@@ -651,6 +842,8 @@ def parse_macos_system_profiler(output: str) -> WifiInfo:
         wifi_channel=channel,
         bssid_hash=bssid_hashed,
         nearby_ap_count=nearby_count,
+        noise_dbm=noise_dbm,
+        snr_db=_compute_snr_db(rssi_dbm, noise_dbm),
     )
 
 
@@ -720,6 +913,10 @@ def collect_wifi_info(
         channel: int | None = None
         bssid_hashed: str | None = None
         nearby_count: int | None = None
+        noise_dbm: int | None = None
+        channel_util_pct: float | None = None
+        ap_station_count: int | None = None
+        power_save: str | None = None
 
         if wifi_iface:
             try:
@@ -736,6 +933,36 @@ def collect_wifi_info(
                 except OSError:
                     pass
 
+            # 절전 상태는 읽기만 하며 프로그램이 바꾸지 않는다.
+            try:
+                proc = run_cmd(["iw", "dev", wifi_iface, "get", "power_save"], 5.0)
+                if proc.returncode == 0:
+                    power_save = parse_linux_iw_power_save(proc.stdout)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+            # 현재 사용 중인([in use]) 채널의 잡음만 읽는다.
+            try:
+                proc = run_cmd(["iw", "dev", wifi_iface, "survey", "dump"], 5.0)
+                if proc.returncode == 0:
+                    noise_dbm = parse_linux_iw_survey_noise(proc.stdout)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+            # BSS Load는 저장된 scan dump에서 -- associated 블록만 메모리에서 읽는다.
+            # 새 active scan은 채널을 옮겨 다녀 ping에 영향을 줄 수 있으므로 BSS Load용으로 강제하지 않는다.
+            scan_dump_stdout = ""
+            try:
+                proc = run_cmd(["iw", "dev", wifi_iface, "scan", "dump"], 8.0)
+                if proc.returncode == 0:
+                    scan_dump_stdout = proc.stdout
+                    channel_util_pct, ap_station_count = parse_linux_iw_associated_bss_load(
+                        scan_dump_stdout,
+                        boottime_sec=_current_boottime_sec(),
+                    )
+            except (OSError, subprocess.SubprocessError):
+                pass
+
             # 주변 AP 개수: SSID를 아예 요청하지 않고 BSSID 줄 수만 센다.
             try:
                 proc = run_cmd(["nmcli", "-t", "-f", "BSSID", "dev", "wifi", "list"], 8.0)
@@ -744,29 +971,33 @@ def collect_wifi_info(
             except (OSError, subprocess.SubprocessError):
                 pass
 
+            if nearby_count is None and scan_dump_stdout:
+                nearby_count = count_linux_iw_scan_aps(scan_dump_stdout)
+
+            # ping이 모두 끝난 뒤에만 예비로 새 스캔을 시도하며, 권한이 없으면 조용히 빈칸으로 둔다.
             if nearby_count is None:
-                for scan_cmd in (
-                    ["iw", "dev", wifi_iface, "scan", "dump"],
-                    ["iw", "dev", wifi_iface, "scan"],
-                ):
-                    try:
-                        proc = run_cmd(scan_cmd, 8.0)
-                        if proc.returncode == 0:
-                            nearby_count = count_linux_iw_scan_aps(proc.stdout)
-                            if nearby_count is not None:
-                                break
-                    except (OSError, subprocess.SubprocessError):
-                        continue
+                try:
+                    proc = run_cmd(["iw", "dev", wifi_iface, "scan"], 8.0)
+                    if proc.returncode == 0:
+                        nearby_count = count_linux_iw_scan_aps(proc.stdout)
+                except (OSError, subprocess.SubprocessError):
+                    pass
 
         return WifiInfo(
             rssi_dbm=rssi_dbm,
             wifi_channel=channel,
             bssid_hash=bssid_hashed,
             nearby_ap_count=nearby_count,
+            noise_dbm=noise_dbm,
+            snr_db=_compute_snr_db(rssi_dbm, noise_dbm),
+            channel_util_pct=channel_util_pct,
+            ap_station_count=ap_station_count,
+            wifi_power_save=power_save,
         )
 
     if system == "darwin":
         rssi_dbm = None
+        noise_dbm = None
         channel = None
         bssid_hashed = None
         nearby_count = None
@@ -777,6 +1008,7 @@ def collect_wifi_info(
             if proc.returncode == 0:
                 info = parse_macos_system_profiler(proc.stdout)
                 rssi_dbm = info.rssi_dbm
+                noise_dbm = info.noise_dbm
                 channel = info.wifi_channel
                 bssid_hashed = info.bssid_hash
                 nearby_count = info.nearby_ap_count
@@ -824,6 +1056,8 @@ def collect_wifi_info(
             wifi_channel=channel,
             bssid_hash=bssid_hashed,
             nearby_ap_count=nearby_count,
+            noise_dbm=noise_dbm,
+            snr_db=_compute_snr_db(rssi_dbm, noise_dbm),
         )
 
     return WifiInfo()
@@ -1032,14 +1266,95 @@ def measure_once(
         "nearby_ap_count": _fmt(wifi.nearby_ap_count),
         "download_mbps": _fmt(download_mbps),
         "speed_test_status": speed_test_status,
+        "noise_dbm": _fmt(wifi.noise_dbm),
+        "snr_db": _fmt(wifi.snr_db),
+        "channel_util_pct": _fmt(wifi.channel_util_pct),
+        "ap_station_count": _fmt(wifi.ap_station_count),
+        "wifi_power_save": _fmt(wifi.wifi_power_save),
     }
     return row, updated_speed_at
 
 
+def _read_csv_header(csv_path: Path) -> list[str] | None:
+    """기존 CSV의 머리글을 읽는다. 파일이 없거나 비어 있으면 None을 돌려준다."""
+    if not csv_path.exists() or csv_path.stat().st_size == 0:
+        return None
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        return next(reader, None)
+
+
+def validate_csv_header(csv_path: Path) -> str:
+    """기존 CSV 머리글이 새 열 목록과 호환되는지 검사한다.
+
+    - "new": 파일이 없거나 비어 있음
+    - "current": 현재 열 목록과 정확히 같음
+    - "upgrade": 현재 열 목록의 부분집합(옛 형식)이라 확장 가능
+
+    알 수 없는 열이나 중복 열이 있으면 원본을 건드리지 않고 ValueError를 올린다.
+    """
+    header = _read_csv_header(csv_path)
+    if header is None:
+        return "new"
+    if not header or any(not col.strip() for col in header):
+        raise ValueError(f"CSV 머리글이 비어 있거나 잘못되었다: {csv_path}")
+    if len(set(header)) != len(header):
+        raise ValueError(f"CSV 머리글에 중복된 열 이름이 있다: {csv_path}")
+    if header == CSV_COLUMNS:
+        return "current"
+    unknown = [col for col in header if col not in CSV_COLUMNS]
+    if unknown:
+        raise ValueError(
+            f"알 수 없는 CSV 머리글이라 데이터를 건드리지 않고 종료한다: {csv_path} "
+            f"(알 수 없는 열: {', '.join(unknown)})"
+        )
+    return "upgrade"
+
+
+def upgrade_csv_header(csv_path: Path) -> Path:
+    """옛 CSV의 `.bak` 사본을 남기고 임시 파일 + os.replace로 새 머리글로 바꾼다."""
+    bak_path = csv_path.with_name(csv_path.name + ".bak")
+    shutil.copy2(csv_path, bak_path)
+
+    tmp_path: Path | None = None
+    try:
+        with csv_path.open("r", encoding="utf-8", newline="") as src:
+            reader = csv.DictReader(src)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="",
+                dir=csv_path.parent,
+                prefix=csv_path.name + ".",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                writer = csv.DictWriter(tmp, fieldnames=CSV_COLUMNS, lineterminator="\n")
+                writer.writeheader()
+                for old_row in reader:
+                    writer.writerow({col: old_row.get(col, "") for col in CSV_COLUMNS})
+                tmp.flush()
+                os.fsync(tmp.fileno())
+        os.replace(tmp_path, csv_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+    return bak_path
+
+
 def append_csv_row(csv_path: Path, row: dict[str, str]) -> None:
-    """CSV 파일에 한 줄을 추가한다. 파일이 없거나 비어 있으면 헤더를 먼저 쓴다."""
+    """CSV 파일에 한 줄을 추가한다.
+
+    파일이 없거나 비어 있으면 헤더를 먼저 쓰고, 옛 부분집합 헤더면 `.bak` 사본을 남긴 뒤
+    임시 파일 + os.replace로 안전하게 새 헤더로 바꾼다.
+    """
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    write_header = not csv_path.exists() or csv_path.stat().st_size == 0
+    schema_state = validate_csv_header(csv_path)
+    if schema_state == "upgrade":
+        upgrade_csv_header(csv_path)
+    write_header = schema_state == "new"
     with csv_path.open("a", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS, lineterminator="\n")
         if write_header:
@@ -1057,11 +1372,16 @@ def format_summary_line(row: dict[str, str]) -> str:
     dns = row["dns_ms"] or "-"
     portal = row["portal_status"]
     ap_cnt = row["nearby_ap_count"] or "-"
+    snr = row.get("snr_db") or "-"
+    util = row.get("channel_util_pct") or "-"
+    sta = row.get("ap_station_count") or "-"
+    ps = row.get("wifi_power_save") or "-"
     return (
         f"[{row['timestamp']}] period={row['period'] or '-'} seat={row['seat'] or '-'} "
         f"gw={row['gateway_ip'] or '-'}(p95={gw_p95}ms,loss={gw_loss}%) "
         f"ext={row['external_host']}(p95={ext_p95}ms,loss={ext_loss}%) "
-        f"dns={dns}ms portal={portal} nearby_aps={ap_cnt}"
+        f"dns={dns}ms portal={portal} nearby_aps={ap_cnt} "
+        f"snr={snr}dB util={util}% sta={sta} ps={ps}"
     )
 
 
@@ -1193,9 +1513,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as err:
         parser.error(str(err))
 
+    # 측정 전에 기존 CSV 머리글을 먼저 검사해 알 수 없는 형식이면 데이터를 건드리지 않는다.
+    try:
+        validate_csv_header(args.output)
+    except ValueError as err:
+        print(str(err), file=sys.stderr)
+        return 1
+
     last_speed_at = find_last_speed_test_timestamp(args.output) if args.speed_test else None
     runs_done = 0
     max_runs = 1 if args.interval is None else args.count
+    warned_power_save = False
 
     try:
         while True:
@@ -1217,6 +1545,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             append_csv_row(args.output, row)
             print(format_summary_line(row), flush=True)
+            if not warned_power_save and row.get("wifi_power_save") == "on":
+                print(
+                    "안내: 와이파이 절전(wifi_power_save)이 켜져(on) 있어 ping이 실제보다 느리게 보일 수 있다. "
+                    "라즈베리 파이에서 끄는 방법은 probe/README.md를 참고한다.",
+                    flush=True,
+                )
+                warned_power_save = True
             runs_done += 1
 
             if max_runs is not None and runs_done >= max_runs:

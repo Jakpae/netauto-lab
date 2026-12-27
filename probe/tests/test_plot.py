@@ -60,3 +60,15 @@ def test_generate_plots_rejects_only_logged_out_rows(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError):
         plot.generate_plots(csv_path, tmp_path / "out", available_fonts={"DejaVu Sans"})
+
+
+def test_generate_plots_reads_legacy_05_congestion_csv(tmp_path: Path) -> None:
+    old_csv = Path(__file__).resolve().parents[2] / "labs" / "05-congestion" / "results" / "run-1" / "probe.csv"
+    cmp_path, hourly_path, _ = plot.generate_plots(
+        old_csv,
+        tmp_path,
+        lang="auto",
+        available_fonts={"DejaVu Sans"},
+    )
+    assert cmp_path.exists() and cmp_path.stat().st_size > 1000
+    assert hourly_path.exists() and hourly_path.stat().st_size > 1000

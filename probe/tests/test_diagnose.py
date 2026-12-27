@@ -240,3 +240,62 @@ def test_virtual_sample_csv_diagnoses_cleanly() -> None:
     # exam offline 1건(게이트웨이 있음, 100% 손실)도 제외되지 않고 와이파이 구간으로 잡힌다.
     assert by_period["exam"]["verdict"] == diagnose.VERDICT_WIFI
     assert by_period["exam"]["offline_diagnosed_rows"] == 1
+
+
+def test_diagnose_old_csv_without_new_columns() -> None:
+    old_csv = Path(__file__).resolve().parents[2] / "labs" / "05-congestion" / "results" / "run-1" / "probe.csv"
+    rows = diagnose.load_csv_rows(old_csv)
+    result = diagnose.diagnose_dataset(rows, min_samples=3)
+    assert result["status"] == "ok"
+    assert result["wifi_power_save_modes"] == []
+    assert not any("절전" in w for w in result["warnings"])
+    for item in result["periods"]:
+        assert item["channel_util_median_pct"] is None
+        assert item["channel_util_count"] == 0
+        assert item["ap_station_count_median"] is None
+        assert item["ap_station_count_count"] == 0
+        assert item["snr_median_db"] is None
+        assert item["snr_count"] == 0
+    report = diagnose.format_report(result)
+    assert "무선 혼잡 참고" not in report
+
+
+def test_diagnose_reports_congestion_medians_and_counts() -> None:
+    rows = _vacation_rows(20)
+    for idx, row in enumerate(rows):
+        row["channel_util_pct"] = str(10 + idx) if idx < 5 else ""
+        row["ap_station_count"] = str(2 + idx) if idx < 4 else ""
+        row["snr_db"] = str(30 + idx) if idx < 3 else ""
+        row["wifi_power_save"] = "off"
+
+    result = diagnose.diagnose_dataset(rows, min_samples=20)
+    vac = result["periods"][0]
+    assert vac["channel_util_median_pct"] == 12.0
+    assert vac["channel_util_count"] == 5
+    assert vac["ap_station_count_median"] == 3.5
+    assert vac["ap_station_count_count"] == 4
+    assert vac["snr_median_db"] == 31.0
+    assert vac["snr_count"] == 3
+    assert not any("절전" in w for w in result["warnings"])
+
+    report = diagnose.format_report(result)
+    assert "무선 혼잡 참고(중앙값, 판정 미반영)" in report
+    assert "n=5" in report
+    assert "n=4" in report
+    assert "n=3" in report
+
+
+def test_diagnose_warns_on_power_save_on_and_mixed() -> None:
+    rows_on = _vacation_rows(20)
+    for row in rows_on:
+        row["wifi_power_save"] = "on"
+    res_on = diagnose.diagnose_dataset(rows_on, min_samples=20)
+    assert any("절전" in w and "on" in w for w in res_on["warnings"])
+    assert res_on["wifi_power_save_modes"] == ["on"]
+
+    rows_mixed = _vacation_rows(20)
+    for idx, row in enumerate(rows_mixed):
+        row["wifi_power_save"] = "on" if idx % 2 == 0 else "off"
+    res_mixed = diagnose.diagnose_dataset(rows_mixed, min_samples=20)
+    assert any("섞여" in w and "on" in w and "off" in w for w in res_mixed["warnings"])
+    assert res_mixed["wifi_power_save_modes"] == ["off", "on"]
