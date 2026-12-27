@@ -243,7 +243,7 @@ python3 probe/plot.py probe/data/measurements.csv --output-dir probe/output
 
 - 기존 CSV 머리글이 현재 열 목록의 부분집합이면 측정 결과를 쓰기 전에 `.bak` 사본을 남기고, 임시 파일과 `os.replace`로 새 머리글에 맞춰 안전하게 변환한 뒤 이어 쓴다. 옛 행의 새 열은 빈칸으로 채운다.
 - 알 수 없는 열 이름이나 중복 열이 있는 CSV는 원본을 건드리지 않고 측정 전에 오류로 종료한다.
-- `diagnose.py`와 `plot.py`는 새 열이 없는 옛 CSV(`labs/05-congestion/results/*/probe*.csv` 포함)도 그대로 읽는다.
+- `diagnose.py`와 `plot.py`는 새 열이 없는 옛 CSV도 그대로 읽는다.
 
 ## 개인정보와 안전 원칙
 

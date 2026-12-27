@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from probe import diagnose
+from probe import diagnose, measure
 
 
 def _make_row(
@@ -243,8 +243,12 @@ def test_virtual_sample_csv_diagnoses_cleanly() -> None:
 
 
 def test_diagnose_old_csv_without_new_columns() -> None:
-    old_csv = Path(__file__).resolve().parents[2] / "labs" / "05-congestion" / "results" / "run-1" / "probe.csv"
-    rows = diagnose.load_csv_rows(old_csv)
+    # 와이파이 혼잡 열이 없던 때의 CSV처럼 새 열을 뺀다.
+    lab_csv = Path(__file__).resolve().parents[2] / "labs" / "05-congestion" / "results" / "run-1" / "probe.csv"
+    rows = [
+        {key: value for key, value in row.items() if key not in measure.NEW_CSV_COLUMNS}
+        for row in diagnose.load_csv_rows(lab_csv)
+    ]
     result = diagnose.diagnose_dataset(rows, min_samples=3)
     assert result["status"] == "ok"
     assert result["wifi_power_save_modes"] == []

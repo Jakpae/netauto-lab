@@ -8,18 +8,20 @@
   "vacation_valid_rows": 3,
   "baseline": {
     "vacation_samples": 3,
-    "gw_p95_median_ms": 0.054,
-    "gw_p95_95th_ms": 0.058,
-    "gw_p95_threshold_ms": 10.054,
+    "gw_p95_median_ms": 0.051,
+    "gw_p95_95th_ms": 0.063,
+    "gw_p95_threshold_ms": 10.051,
     "gw_loss_threshold_pct": 5.0,
-    "ext_p95_median_ms": 0.088,
-    "ext_p95_95th_ms": 0.094,
-    "ext_p95_threshold_ms": 10.088,
+    "ext_p95_median_ms": 0.085,
+    "ext_p95_95th_ms": 0.086,
+    "ext_p95_threshold_ms": 10.085,
     "ext_loss_threshold_pct": 5.0,
-    "dns_median_ms": 1.798,
-    "dns_threshold_ms": 51.798,
+    "dns_median_ms": 1.719,
+    "dns_threshold_ms": 51.719,
     "speed_p25_mbps": null,
-    "speed_threshold_mbps": null
+    "speed_threshold_mbps": null,
+    "gw_median_threshold_ms": 10.04,
+    "ext_median_threshold_ms": 10.066
   },
   "periods": [
     {
@@ -36,14 +38,20 @@
       "verdict_counts": {
         "정상": 3
       },
-      "gw_p95_median_ms": 0.054,
-      "ext_p95_median_ms": 0.088,
+      "gw_p95_median_ms": 0.051,
+      "ext_p95_median_ms": 0.085,
       "gw_loss_avg_pct": 0.0,
       "ext_loss_avg_pct": 0.0,
-      "dns_median_ms": 1.798,
+      "dns_median_ms": 1.719,
       "rssi_median_dbm": null,
       "nearby_ap_median": null,
-      "icmp_gateway_suspect_rows": 0
+      "icmp_gateway_suspect_rows": 0,
+      "channel_util_median_pct": null,
+      "channel_util_count": 0,
+      "ap_station_count_median": null,
+      "ap_station_count_count": 0,
+      "snr_median_db": null,
+      "snr_count": 0
     },
     {
       "period": "semester",
@@ -59,14 +67,20 @@
       "verdict_counts": {
         "와이파이 구간": 3
       },
-      "gw_p95_median_ms": 46.445,
-      "ext_p95_median_ms": 49.985,
-      "gw_loss_avg_pct": 13.33,
+      "gw_p95_median_ms": 51.3,
+      "ext_p95_median_ms": 49.06,
+      "gw_loss_avg_pct": 0.0,
       "ext_loss_avg_pct": 6.67,
-      "dns_median_ms": 1.501,
+      "dns_median_ms": 2.117,
       "rssi_median_dbm": null,
       "nearby_ap_median": null,
-      "icmp_gateway_suspect_rows": 0
+      "icmp_gateway_suspect_rows": 0,
+      "channel_util_median_pct": null,
+      "channel_util_count": 0,
+      "ap_station_count_median": null,
+      "ap_station_count_count": 0,
+      "snr_median_db": null,
+      "snr_count": 0
     },
     {
       "period": "exam",
@@ -82,14 +96,20 @@
       "verdict_counts": {
         "학교망·외부 회선": 3
       },
-      "gw_p95_median_ms": 0.038,
+      "gw_p95_median_ms": 0.039,
       "ext_p95_median_ms": 204.0,
       "gw_loss_avg_pct": 0.0,
       "ext_loss_avg_pct": 0.0,
-      "dns_median_ms": 1.921,
+      "dns_median_ms": 2.136,
       "rssi_median_dbm": null,
       "nearby_ap_median": null,
-      "icmp_gateway_suspect_rows": 0
+      "icmp_gateway_suspect_rows": 0,
+      "channel_util_median_pct": null,
+      "channel_util_count": 0,
+      "ap_station_count_median": null,
+      "ap_station_count_count": 0,
+      "snr_median_db": null,
+      "snr_count": 0
     }
   ],
   "limitation": "한계: 게이트웨이가 ICMP(ping) 응답의 우선순위를 낮추거나 제한하도록 설정돼 있으면, 실제 와이파이가 정상이어도 게이트웨이 ping이 느리게 나와 와이파이 구간 문제처럼 보일 수 있다. 가능하면 같은 구간의 유선 연결 측정값과 비교해 확인한다.",
@@ -99,6 +119,7 @@
   "oses": [
     "linux"
   ],
+  "wifi_power_save_modes": [],
   "warnings": [],
   "by_seat": {}
 }

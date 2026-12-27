@@ -62,13 +62,25 @@ topology:
         - sh /startup.sh
 
   links:
+    # Containerlab의 기본 MTU 9500을 보통 이더넷 크기로 맞춘다.
+    # 패킷이 크면 여러 흐름이 번갈아 나갈 때 한 바퀴가 길어져 ping이 실제보다 크게 튄다.
     - endpoints: ["r1:eth1", "r2:eth1"]
+      mtu: 1500
     - endpoints: ["r1:eth2", "r3:eth1"]
+      mtu: 1500
     - endpoints: ["r2:eth2", "r3:eth2"]
+      mtu: 1500
     - endpoints: ["r1:eth3", "sw1:eth1"]
+      mtu: 1500
     - endpoints: ["sw1:eth2", "sw2:eth1"]
+      mtu: 1500
     - endpoints: ["sw1:eth3", "sw2:eth2"]
+      mtu: 1500
     - endpoints: ["sw1:eth4", "h1:eth1"]
+      mtu: 1500
     - endpoints: ["sw1:eth5", "h2:eth1"]
+      mtu: 1500
     - endpoints: ["sw2:eth3", "h3:eth1"]
+      mtu: 1500
     - endpoints: ["r3:eth3", "h4:eth1"]
+      mtu: 1500

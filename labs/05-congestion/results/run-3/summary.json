@@ -1,6 +1,6 @@
 {
   "source": "Containerlab simulation",
-  "seconds": 101.3,
+  "seconds": 105.5,
   "ping_count": 120,
   "ping_interval_seconds": 0.1,
   "access_delay_ms": 45,
@@ -8,47 +8,52 @@
   "access_loss_pct": 5,
   "capacity_mbit_s": 20,
   "offered_mbit_s": 40,
+  "tcp_streams": 16,
+  "tcp_load_seconds": 24,
+  "tcp_ping_count": 120,
   "states": {
     "normal": {
       "ping_replies": 120,
       "ping_loss_pct": 0.0,
-      "median_ms": 0.065,
-      "p95_ms": 0.09699999999999999
+      "median_ms": 0.079,
+      "p95_ms": 0.09905000000000001
     },
     "wifi": {
-      "ping_replies": 112,
-      "ping_loss_pct": 6.666666666666667,
-      "median_ms": 44.0,
-      "p95_ms": 51.945
+      "ping_replies": 117,
+      "ping_loss_pct": 2.5,
+      "median_ms": 46.3,
+      "p95_ms": 52.62
     },
     "congested": {
-      "ping_replies": 115,
-      "ping_loss_pct": 4.166666666666667,
+      "ping_replies": 120,
+      "ping_loss_pct": 0.0,
       "median_ms": 204.0,
-      "p95_ms": 204.0,
-      "offered_mbit_s": 39.99997000152242,
-      "received_mbit_s": 19.32912777310924,
-      "udp_loss_pct": 50.824458777061146
+      "p95_ms": 204.05,
+      "received_mbit_s": 19.328755977655643,
+      "offered_mbit_s": 40.000064996855784,
+      "udp_loss_pct": 50.82245887705615
     },
     "qos": {
       "ping_replies": 120,
       "ping_loss_pct": 0.0,
-      "median_ms": 0.348,
-      "p95_ms": 0.5612,
-      "offered_mbit_s": 40.000013332671145,
+      "median_ms": 0.3515,
+      "p95_ms": 0.57625,
       "received_mbit_s": 19.32874711903337,
+      "offered_mbit_s": 40.00003166510848,
       "udp_loss_pct": 51.437428128593574
     }
   },
   "probe_verdicts": {
     "vacation": "정상",
     "semester": "와이파이 구간",
-    "exam": "학교망·외부 회선"
+    "exam": "학교망·외부 회선",
+    "qos": "정상"
   },
   "checks": {
     "probe 평소": true,
     "probe 와이파이": true,
     "probe 외부 혼잡": true,
+    "probe UDP QoS": true,
     "QoS 중앙값 30% 이상 감소": true,
     "QoS p95 30% 이상 감소": true,
     "QoS ping 응답 수 95% 이상 유지": true,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 import sys
 
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 matplotlib = pytest.importorskip("matplotlib")
 
-from probe import plot
+from probe import measure, plot
 
 
 def test_font_fallback_when_no_korean_font() -> None:
@@ -63,7 +64,15 @@ def test_generate_plots_rejects_only_logged_out_rows(tmp_path: Path) -> None:
 
 
 def test_generate_plots_reads_legacy_05_congestion_csv(tmp_path: Path) -> None:
-    old_csv = Path(__file__).resolve().parents[2] / "labs" / "05-congestion" / "results" / "run-1" / "probe.csv"
+    # 와이파이 혼잡 열이 없던 때의 CSV처럼 새 열을 뺀다.
+    lab_csv = Path(__file__).resolve().parents[2] / "labs" / "05-congestion" / "results" / "run-1" / "probe.csv"
+    old_csv = tmp_path / "legacy.csv"
+    with lab_csv.open(encoding="utf-8", newline="") as src, old_csv.open("w", encoding="utf-8", newline="") as dst:
+        reader = csv.DictReader(src)
+        columns = [name for name in reader.fieldnames if name not in measure.NEW_CSV_COLUMNS]
+        writer = csv.DictWriter(dst, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(reader)
     cmp_path, hourly_path, _ = plot.generate_plots(
         old_csv,
         tmp_path,
