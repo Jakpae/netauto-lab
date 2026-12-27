@@ -1,0 +1,10 @@
+timestamp,period,seat,os,gateway_ip,external_host,gw_ping_avg_ms,gw_ping_median_ms,gw_ping_p95_ms,gw_ping_max_ms,gw_ping_loss_pct,ext_ping_avg_ms,ext_ping_median_ms,ext_ping_p95_ms,ext_ping_max_ms,ext_ping_loss_pct,dns_ms,portal_status,portal_http_status,rssi_dbm,wifi_channel,bssid_hash,nearby_ap_count,download_mbps,speed_test_status
+2026-12-27T14:54:02+00:00,vacation,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.032,0.028,0.046,0.047,0.0,0.039,0.036,0.048,0.049,0.0,1.529,logged_in,204,,,,,,
+2026-12-27T14:54:07+00:00,vacation,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.044,0.047,0.055,0.055,0.0,0.058,0.049,0.092,0.099,0.0,1.663,logged_in,204,,,,,,
+2026-12-27T14:54:11+00:00,vacation,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.037,0.035,0.055,0.056,0.0,0.062,0.07,0.074,0.075,0.0,1.427,logged_in,204,,,,,,
+2026-12-27T14:54:15+00:00,semester,containerlab-h1,linux,10.10.10.1,10.200.0.14,49.16,50.6,52.76,52.9,0.0,46.32,47.0,47.88,48.0,0.0,1.927,logged_in,204,,,,,,
+2026-12-27T14:54:20+00:00,semester,containerlab-h1,linux,10.10.10.1,10.200.0.14,44.16,42.6,50.36,51.8,0.0,44.98,48.7,49.36,49.5,0.0,1.646,logged_in,204,,,,,,
+2026-12-27T14:54:24+00:00,semester,containerlab-h1,linux,10.10.10.1,10.200.0.14,46.35,47.65,52.04,52.1,20.0,43.98,43.9,51.32,52.7,0.0,1.746,logged_in,204,,,,,,
+2026-12-27T14:54:32+00:00,exam,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.03,0.03,0.036,0.036,0.0,204.0,204.0,204.0,204.0,0.0,1.8,logged_in,204,,,,,,
+2026-12-27T14:54:37+00:00,exam,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.031,0.03,0.035,0.035,0.0,204.4,204.0,205.0,205.0,0.0,1.75,logged_in,204,,,,,,
+2026-12-27T14:54:42+00:00,exam,containerlab-h1,linux,10.10.10.1,10.200.0.14,0.036,0.035,0.042,0.042,0.0,204.2,204.0,204.8,205.0,0.0,2.519,logged_in,204,,,,,,
