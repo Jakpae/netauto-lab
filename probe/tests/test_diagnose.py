@@ -299,3 +299,48 @@ def test_diagnose_warns_on_power_save_on_and_mixed() -> None:
     res_mixed = diagnose.diagnose_dataset(rows_mixed, min_samples=20)
     assert any("섞여" in w and "on" in w and "off" in w for w in res_mixed["warnings"])
     assert res_mixed["wifi_power_save_modes"] == ["off", "on"]
+
+
+def _spiky_vacation_rows() -> list[dict[str, str]]:
+    """평소에는 빠르지만 20번 중 4번은 p95가 크게 튀는 방학 데이터."""
+    rows = _vacation_rows(20)
+    for i, row in enumerate(rows):
+        row["gw_ping_median_ms"] = str(5.0 + i % 3)
+        row["ext_ping_median_ms"] = str(30.0 + i % 3)
+        if i % 5 == 0:
+            row["gw_ping_p95_ms"] = "130.0"
+            row["ext_ping_p95_ms"] = "170.0"
+    return rows
+
+
+def _with_medians(row: dict[str, str], gw: str, ext: str) -> dict[str, str]:
+    return {**row, "gw_ping_median_ms": gw, "ext_ping_median_ms": ext}
+
+
+def test_spiky_baseline_still_detects_constant_slowness_by_median() -> None:
+    baseline = diagnose.compute_baseline_from_vacation(_spiky_vacation_rows())
+    assert baseline is not None
+    slow = _make_row(period="exam", gw_p95="90.0", ext_p95="120.0")
+    # 튄 값 때문에 p95 기준이 올라가 중앙값이 없으면 놓친다.
+    assert baseline.gw_p95_threshold_ms > 90.0
+    assert diagnose.classify_row(slow, baseline).verdict == diagnose.VERDICT_NORMAL
+    assert diagnose.classify_row(_with_medians(slow, "60.0", "85.0"), baseline).verdict == diagnose.VERDICT_WIFI
+    upstream = _make_row(period="exam", gw_p95="12.0", ext_p95="120.0")
+    assert (
+        diagnose.classify_row(_with_medians(upstream, "6.0", "85.0"), baseline).verdict
+        == diagnose.VERDICT_UPSTREAM
+    )
+
+
+def test_occasional_spike_with_normal_median_stays_normal() -> None:
+    baseline = diagnose.compute_baseline_from_vacation(_spiky_vacation_rows())
+    assert baseline is not None
+    row = _with_medians(_make_row(period="exam", gw_p95="130.0", ext_p95="170.0"), "6.0", "31.0")
+    assert diagnose.classify_row(row, baseline).verdict == diagnose.VERDICT_NORMAL
+
+
+def test_missing_median_column_uses_p95_only() -> None:
+    baseline = diagnose.compute_baseline_from_vacation(_vacation_rows(20))
+    assert baseline is not None
+    assert baseline.gw_median_threshold_ms is None
+    assert baseline.ext_median_threshold_ms is None

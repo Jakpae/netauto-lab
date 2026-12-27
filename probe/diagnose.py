@@ -71,6 +71,9 @@ class BaselineThresholds:
     dns_threshold_ms: float | None
     speed_p25_mbps: float | None
     speed_threshold_mbps: float | None
+    # 중앙값 열이 없는 데이터면 None이고, 그때는 p95만 본다.
+    gw_median_threshold_ms: float | None = None
+    ext_median_threshold_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -224,6 +227,14 @@ def detect_mixed_conditions(
     return seats, oses, warnings
 
 
+def _latency_threshold(values: Sequence[float]) -> float:
+    """방학 분포의 95백분위에 여유 배수를 두되, 값이 매우 작을 때를 위해 중앙값 + 10ms를 하한으로 쓴다."""
+    return max(
+        compute_percentile(values, 95.0) * LATENCY_THRESHOLD_MULTIPLIER,
+        statistics.median(values) + LATENCY_THRESHOLD_MIN_MARGIN_MS,
+    )
+
+
 def compute_baseline_from_vacation(
     rows: Sequence[dict[str, str]],
     min_samples: int = DEFAULT_MIN_SAMPLES,
@@ -234,6 +245,8 @@ def compute_baseline_from_vacation(
     """
     gw_latencies: list[float] = []
     ext_latencies: list[float] = []
+    gw_medians: list[float] = []
+    ext_medians: list[float] = []
     gw_losses: list[float] = []
     ext_losses: list[float] = []
     dns_values: list[float] = []
@@ -255,6 +268,12 @@ def compute_baseline_from_vacation(
         valid_count += 1
         gw_latencies.append(gw_lat)
         ext_latencies.append(ext_lat)
+        gw_median = _to_float(row.get("gw_ping_median_ms"))
+        ext_median = _to_float(row.get("ext_ping_median_ms"))
+        if gw_median is not None:
+            gw_medians.append(gw_median)
+        if ext_median is not None:
+            ext_medians.append(ext_median)
         gw_losses.append(gw_loss if gw_loss is not None else 0.0)
         ext_losses.append(ext_loss if ext_loss is not None else 0.0)
 
@@ -275,16 +294,12 @@ def compute_baseline_from_vacation(
     gw_loss_95 = compute_percentile(gw_losses, 95.0)
     ext_loss_95 = compute_percentile(ext_losses, 95.0)
 
-    # 방학 분포의 95백분위수에 여유 배수(1.5배)를 두되, 값이 매우 작을 때의
-    # 미세한 흔들림으로 오판하지 않도록 중앙값 + 10ms 하한을 함께 쓴다.
-    gw_threshold = max(
-        gw_95 * LATENCY_THRESHOLD_MULTIPLIER,
-        gw_med + LATENCY_THRESHOLD_MIN_MARGIN_MS,
-    )
-    ext_threshold = max(
-        ext_95 * LATENCY_THRESHOLD_MULTIPLIER,
-        ext_med + LATENCY_THRESHOLD_MIN_MARGIN_MS,
-    )
+    gw_threshold = _latency_threshold(gw_latencies)
+    ext_threshold = _latency_threshold(ext_latencies)
+    # 가끔 튀는 ping이 방학에도 있으면 p95 기준이 크게 올라가 계속 느린 상태를 놓친다.
+    # 중앙값은 몇 번 튀어도 거의 변하지 않으므로 함께 본다.
+    gw_median_threshold = _latency_threshold(gw_medians) if len(gw_medians) >= min_samples else None
+    ext_median_threshold = _latency_threshold(ext_medians) if len(ext_medians) >= min_samples else None
     # 기본 ping 20회에서 1개 손실은 5.0%다. 우연한 손실 1개만으로 '느림' 판정이
     # 나지 않도록 하한을 5.0%로 두고 엄격 부등호(>)로 비교한다.
     gw_loss_threshold = max(gw_loss_95 + LOSS_THRESHOLD_MARGIN_PCT, MIN_LOSS_THRESHOLD_PCT)
@@ -320,12 +335,23 @@ def compute_baseline_from_vacation(
         dns_threshold_ms=round(dns_threshold, 3) if dns_threshold is not None else None,
         speed_p25_mbps=round(speed_p25, 3) if speed_p25 is not None else None,
         speed_threshold_mbps=round(speed_threshold, 3) if speed_threshold is not None else None,
+        gw_median_threshold_ms=round(gw_median_threshold, 3) if gw_median_threshold is not None else None,
+        ext_median_threshold_ms=round(ext_median_threshold, 3) if ext_median_threshold is not None else None,
     )
 
 
-def _is_ping_slow(latency: float | None, loss: float | None, lat_thr: float, loss_thr: float) -> bool:
-    """단일 대상의 ping이 기준보다 느리거나 손실이 큰지 판정한다."""
+def _is_ping_slow(
+    latency: float | None,
+    median: float | None,
+    loss: float | None,
+    lat_thr: float,
+    median_thr: float | None,
+    loss_thr: float,
+) -> bool:
+    """단일 대상의 ping이 p95나 중앙값 기준보다 느리거나 손실이 큰지 판정한다."""
     if latency is not None and latency > lat_thr:
+        return True
+    if median is not None and median_thr is not None and median > median_thr:
         return True
     if loss is not None and loss > loss_thr:
         return True
@@ -388,8 +414,22 @@ def classify_row(row: dict[str, str], baseline: BaselineThresholds) -> RowDiagno
             reason="게이트웨이 또는 외부 ping 값 없음",
         )
 
-    gw_slow = _is_ping_slow(gw_lat, gw_loss, baseline.gw_p95_threshold_ms, baseline.gw_loss_threshold_pct)
-    ext_slow = _is_ping_slow(ext_lat, ext_loss, baseline.ext_p95_threshold_ms, baseline.ext_loss_threshold_pct)
+    gw_slow = _is_ping_slow(
+        gw_lat,
+        _to_float(row.get("gw_ping_median_ms")),
+        gw_loss,
+        baseline.gw_p95_threshold_ms,
+        baseline.gw_median_threshold_ms,
+        baseline.gw_loss_threshold_pct,
+    )
+    ext_slow = _is_ping_slow(
+        ext_lat,
+        _to_float(row.get("ext_ping_median_ms")),
+        ext_loss,
+        baseline.ext_p95_threshold_ms,
+        baseline.ext_median_threshold_ms,
+        baseline.ext_loss_threshold_pct,
+    )
 
     if gw_slow and ext_slow:
         reason = "게이트웨이 ping과 외부 ping이 모두 기준보다 느리거나 손실이 큼"
@@ -715,11 +755,15 @@ def _format_group_report(result: dict[str, Any], header: str | None = None) -> l
         f"95백분위 {base['gw_p95_95th_ms']} ms -> 느림 기준 > {base['gw_p95_threshold_ms']} ms "
         f"(손실률 > {base['gw_loss_threshold_pct']}%)"
     )
+    if base["gw_median_threshold_ms"] is not None:
+        lines.append(f"- 게이트웨이 ping 중앙값: 느림 기준 > {base['gw_median_threshold_ms']} ms")
     lines.append(
         f"- 외부 ping p95: 중앙값 {base['ext_p95_median_ms']} ms, "
         f"95백분위 {base['ext_p95_95th_ms']} ms -> 느림 기준 > {base['ext_p95_threshold_ms']} ms "
         f"(손실률 > {base['ext_loss_threshold_pct']}%)"
     )
+    if base["ext_median_threshold_ms"] is not None:
+        lines.append(f"- 외부 ping 중앙값: 느림 기준 > {base['ext_median_threshold_ms']} ms")
     if base["dns_threshold_ms"] is not None:
         lines.append(
             f"- DNS 조회: 중앙값 {base['dns_median_ms']} ms -> 지연 기준 > {base['dns_threshold_ms']} ms"
