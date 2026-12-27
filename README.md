@@ -25,7 +25,7 @@
 
 - **문제:** 무선 간섭이 생기니 핫스팟을 켜지 말라고 안내한다. 하지만 와이파이가 느려서 핫스팟을 켜는 것일 수도 있다.
 - **방법:** 같은 장비로 같은 자리에서 방학, 학기 중, 시험 기간의 속도와 ping을 재서 비교한다.
-- **랩:** Containerlab으로 가상 망을 만들어 VLAN·OSPF·BGP를 직접 구성하고, 같은 망을 Ansible로 자동 구성하고 검증한다.
+- **랩:** Containerlab으로 가상 망을 만들어 VLAN·OSPF·BGP를 구성하고, 같은 망을 Ansible로 자동 구성하고 검증한다.
 - **공부:** CCNA에서 배우는 내용을 설정 파일과 기록으로 남긴다.
 
 > **현재 단계: 0주차, 2노드 랩.** 도서관 측정은 시작하지 않았고, 아직 측정 결과가 없다.
@@ -102,7 +102,7 @@
 | 문제 | 해결 | 결과 |
 |---|---|---|
 | WSL이 꺼졌다 켜지면 랩 컨테이너가 멈춘 채 남아 **다시 배포할 수 없음** | `make lab`이 멈춘 랩을 먼저 정리하고 다시 배포 | 컨테이너를 멈춘 뒤 `make lab` 한 번으로 복구, ping 손실 0% |
-| `make destroy`가 **장비에서 직접 친 설정까지 삭제** | 설정을 남기는 `destroy`와 전부 지우는 `clean`으로 나누고, 저장소로 옮기는 `save`를 추가 | 랩을 내렸다 올려도 저장한 설정이 남음 |
+| `make destroy`가 **장비에 저장한 설정까지 삭제** | 설정을 남기는 `destroy`와 전부 지우는 `clean`으로 나누고, 저장소로 옮기는 `save`를 추가 | 랩을 내렸다 올려도 저장한 설정이 남음 |
 
 실습하면서 배운 점과 막힌 곳은 `labs/*/NOTES.md`에 적는다.
 
@@ -154,7 +154,7 @@ Arista cEOS 이미지는 라이선스 때문에 저장소에 넣지 않으므로
 
 | 폴더 | 내용 | 문서 |
 |---|---|---|
-| `labs/` | 단계별 실습: 토폴로지, 직접 친 설정, 배운 점 | 각 폴더의 `NOTES.md` |
+| `labs/` | 단계별 실습: 토폴로지, 설정, 배운 점 | 각 폴더의 `NOTES.md` |
 | `topology/` | 최종 토폴로지와 구성도 (예정) | [README](topology/README.md) |
 | `ansible/` | 인벤토리, 장비별 변수, 템플릿, 플레이북 (예정) | [README](ansible/README.md) |
 | `tests/` | 배포 후 확인 항목 (예정) | [README](tests/README.md) |
@@ -173,5 +173,3 @@ Arista cEOS 이미지는 라이선스 때문에 저장소에 넣지 않으므로
 |:---:|
 | <img src="https://github.com/Jakpae.png?size=120" width="120" alt="Jakpae"/> |
 | [Jakpae](https://github.com/Jakpae) |
-
-IP 계획, VLAN·OSPF·BGP 설정, 고장 원인 찾기, 첫 Ansible 플레이북은 직접 한다. Makefile, CI, README, 그림은 AI 에이전트(Claude)의 도움을 받아 만들었다.
