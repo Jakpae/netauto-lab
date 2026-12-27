@@ -103,15 +103,46 @@ Connected to 02:aa:bb:cc:dd:ee (on wlan0)
 """
 
 LINUX_IW_SCAN_OUTPUT = """\
-BSS 02:11:22:33:44:55(on wlan0) -- associated
-\tfreq: 5180
-\tSSID: SecretCampusWifi
 BSS 02:66:77:88:99:aa(on wlan0)
 \tfreq: 2437
+\tlast seen: 100 ms ago
 \tSSID: StrangerPhoneHotspot
+\tBSS Load:
+\t\t * station count: 99
+\t\t * channel utilisation: 250/255
+\t\t * available admission capacity: 0 [*32us]
+BSS 02:11:22:33:44:55(on wlan0) -- associated
+\tfreq: 5180
+\tlast seen: 250 ms ago
+\tSSID: SecretCampusWifi
+\tBSS Load:
+\t\t * station count: 12
+\t\t * channel utilisation: 102/255
+\t\t * available admission capacity: 0 [*32us]
+\tHT capabilities:
+\t\tCapabilities: 0x11ef
 BSS 02:bb:cc:dd:ee:ff(on wlan0)
 \tfreq: 5220
+\tlast seen: 300 ms ago
 \tSSID: AnotherPersonalHotspot
+\tBSS Load:
+\t\t * station count: 77
+\t\t * channel utilisation: 200/255
+\t\t * available admission capacity: 0 [*32us]
+"""
+
+LINUX_IW_SURVEY_OUTPUT = """\
+Survey data from wlan0
+\tfrequency:\t\t\t2437 MHz
+\tnoise:\t\t\t\t-99 dBm
+Survey data from wlan0
+\tfrequency:\t\t\t5180 MHz [in use]
+\tnoise:\t\t\t\t-92 dBm
+\tchannel active time:\t\t19404338 ms
+\tchannel busy time:\t\t3082398 ms
+Survey data from wlan0
+\tfrequency:\t\t\t5220 MHz
+\tnoise:\t\t\t\t-88 dBm
 """
 
 LINUX_NMCLI_BSSID_OUTPUT = """\
@@ -314,6 +345,10 @@ def test_ssid_and_other_macs_are_not_saved_or_printed(tmp_path: Path, capsys: py
             return _completed("phy#0\n\tInterface wlan0\n")
         if joined == "iw dev wlan0 link":
             return _completed(LINUX_IW_LINK_OUTPUT)
+        if joined == "iw dev wlan0 get power_save":
+            return _completed("Power save: off\n")
+        if joined == "iw dev wlan0 survey dump":
+            return _completed(LINUX_IW_SURVEY_OUTPUT)
         if cmd[0] == "nmcli":
             return _completed(LINUX_NMCLI_BSSID_OUTPUT)
         if joined == "iw dev wlan0 scan dump":
@@ -354,6 +389,16 @@ def test_ssid_and_other_macs_are_not_saved_or_printed(tmp_path: Path, capsys: py
     assert row["wifi_channel"] == "36"
     assert len(row["bssid_hash"]) == 12
     assert row["nearby_ap_count"] == "2"
+    assert row["noise_dbm"] == "-92"
+    assert row["snr_db"] == "35"
+    assert row["channel_util_pct"] == "40.0"
+    assert row["ap_station_count"] == "12"
+    assert row["wifi_power_save"] == "off"
+    # 다른 AP의 BSS Load(99, 77)나 채널 사용률 값은 저장도 출력도 되지 않는다.
+    assert "99" not in row["ap_station_count"]
+    assert "77" not in row["ap_station_count"]
+    assert "sta=99" not in captured.out
+    assert "sta=77" not in captured.out
 
     # CSV가 정상적으로 파싱되고 헤더에 SSID 열이 없는지 확인한다.
     with csv_path.open("r", encoding="utf-8", newline="") as handle:
@@ -369,9 +414,14 @@ def test_ssid_and_other_macs_are_not_saved_or_printed(tmp_path: Path, capsys: py
 def test_macos_system_profiler_and_wdutil_do_not_leak_ssid() -> None:
     info = measure.parse_macos_system_profiler(MACOS_SYSTEM_PROFILER_OUTPUT)
     assert info.rssi_dbm == -54
+    assert info.noise_dbm == -91
+    assert info.snr_db == 37
     assert info.wifi_channel == 36
     assert info.bssid_hash == measure.hash_bssid("02:aa:bb:cc:dd:ee")
     assert info.nearby_ap_count == 3
+    assert info.channel_util_pct is None
+    assert info.ap_station_count is None
+    assert info.wifi_power_save is None
 
     w_rssi, w_ch, w_bssid = measure.parse_macos_wdutil_info(MACOS_WDUTIL_OUTPUT)
     assert w_rssi == -58
@@ -530,3 +580,250 @@ def test_measure_once_handles_naive_last_speed_timestamp() -> None:
     )
     assert row["download_mbps"] == ""
     assert updated == naive_prev
+
+
+def test_linux_associated_bss_load_only_and_ignores_other_ap_first() -> None:
+    util_pct, sta_count = measure.parse_linux_iw_associated_bss_load(LINUX_IW_SCAN_OUTPUT)
+    assert util_pct == 40.0
+    assert sta_count == 12
+
+
+def test_linux_bss_load_missing_returns_none() -> None:
+    scan_without_bss_load = """\
+BSS 02:66:77:88:99:aa(on wlan0)
+\tfreq: 2437
+\tlast seen: 50 ms ago
+\tBSS Load:
+\t\t * station count: 33
+\t\t * channel utilisation: 180/255
+BSS 02:11:22:33:44:55(on wlan0) -- associated
+\tfreq: 5180
+\tlast seen: 50 ms ago
+\tSSID: SecretCampusWifi
+"""
+    assert measure.parse_linux_iw_associated_bss_load(scan_without_bss_load) == (None, None)
+
+
+def test_linux_bss_load_stale_last_seen_returns_none() -> None:
+    stale_ms = """\
+BSS 02:11:22:33:44:55(on wlan0) -- associated
+\tfreq: 5180
+\tlast seen: 65000 ms ago
+\tBSS Load:
+\t\t * station count: 12
+\t\t * channel utilisation: 102/255
+"""
+    assert measure.parse_linux_iw_associated_bss_load(stale_ms) == (None, None)
+
+    boottime_scan = """\
+BSS 02:11:22:33:44:55(on wlan0) -- associated last seen: 715.705s [boottime]
+\tfreq: 5180
+\tBSS Load:
+\t\t * station count: 7
+\t\t * channel utilisation: 51/255
+"""
+    assert measure.parse_linux_iw_associated_bss_load(boottime_scan, boottime_sec=720.0) == (20.0, 7)
+    assert measure.parse_linux_iw_associated_bss_load(boottime_scan, boottime_sec=800.0) == (None, None)
+
+
+@pytest.mark.parametrize("bad_noise", ["-256", "0", "15", "-128"])
+def test_invalid_noise_values_discarded(bad_noise: str) -> None:
+    survey = f"""\
+Survey data from wlan0
+\tfrequency:\t\t\t5180 MHz [in use]
+\tnoise:\t\t\t\t{bad_noise} dBm
+Survey data from wlan0
+\tfrequency:\t\t\t5220 MHz
+\tnoise:\t\t\t\t-95 dBm
+"""
+    assert measure.parse_linux_iw_survey_noise(survey) is None
+
+    mac_output = f"""\
+Wi-Fi:
+      Interfaces:
+        en0:
+          Current Network Information:
+            TestNet:
+              Channel: 36 (5GHz, 80MHz)
+              Signal / Noise: -55 dBm / {bad_noise} dBm
+"""
+    info = measure.parse_macos_system_profiler(mac_output)
+    assert info.rssi_dbm == -55
+    assert info.noise_dbm is None
+    assert info.snr_db is None
+
+
+def test_linux_power_save_parsing_and_one_time_notice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert measure.parse_linux_iw_power_save("Power save: on\n") == "on"
+    assert measure.parse_linux_iw_power_save("Power save: off\n") == "off"
+    assert measure.parse_linux_iw_power_save("Power save: unknown\n") is None
+
+    monkeypatch.setattr(measure.platform, "system", lambda: "Linux")
+
+    def fake_measure_once(**kwargs: object) -> tuple[dict[str, str], None]:
+        row = {col: "" for col in measure.CSV_COLUMNS}
+        row.update(
+            {
+                "timestamp": "2026-12-28T00:00:00+09:00",
+                "period": "vacation",
+                "seat": "seat-a",
+                "os": "linux",
+                "gateway_ip": "192.0.2.1",
+                "external_host": "8.8.8.8",
+                "portal_status": "logged_in",
+                "wifi_power_save": "on",
+            }
+        )
+        return row, None
+
+    monkeypatch.setattr(measure, "measure_once", fake_measure_once)
+    monkeypatch.setattr(measure.time, "sleep", lambda _: None)
+    csv_path = tmp_path / "ps.csv"
+    rc = measure.main(["--output", str(csv_path), "--interval", "60", "--count", "2"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert captured.out.count("와이파이 절전(wifi_power_save)이 켜져(on)") == 1
+
+
+def test_scan_runs_after_ping_and_bss_load_uses_only_scan_dump() -> None:
+    events: list[str] = []
+
+    def fake_run(cmd: list[str] | tuple[str, ...], timeout: float = 5.0) -> subprocess.CompletedProcess[str]:
+        joined = " ".join(cmd)
+        if joined == "ip route show default":
+            return _completed(LINUX_IP_ROUTE_OUTPUT)
+        if cmd[0] == "ping":
+            events.append("ping")
+            return _completed(LINUX_IPUTILS_PING_OK)
+        if joined == "iw dev":
+            return _completed("phy#0\n\tInterface wlan0\n")
+        if joined == "iw dev wlan0 link":
+            return _completed(LINUX_IW_LINK_OUTPUT)
+        if joined == "iw dev wlan0 get power_save":
+            return _completed("Power save: off\n")
+        if joined == "iw dev wlan0 survey dump":
+            return _completed(LINUX_IW_SURVEY_OUTPUT)
+        if joined == "iw dev wlan0 scan dump":
+            events.append("scan_dump")
+            return _completed(LINUX_IW_SCAN_OUTPUT)
+        if cmd[0] == "nmcli":
+            events.append("nmcli")
+            return _completed(LINUX_NMCLI_BSSID_OUTPUT)
+        if joined == "iw dev wlan0 scan":
+            events.append("active_scan")
+            return _completed(LINUX_IW_SCAN_OUTPUT)
+        return _completed(returncode=1)
+
+    measure.measure_once(
+        os_name="linux",
+        run_cmd=fake_run,
+        dns_resolver=lambda host, port: [(0, 0, 0, "", ("192.0.2.10", 0))],
+        portal_opener=_FakeOpener(_FakeResponse(204)),  # type: ignore[arg-type]
+    )
+    # nmcli가 새로 스캔한 뒤에 읽어야 BSS Load가 오래된 값이 되지 않는다.
+    assert events.index("ping") < events.index("nmcli") < events.index("scan_dump")
+    assert "active_scan" not in events
+
+
+def test_old_csv_migration_creates_bak_and_aligns_columns(tmp_path: Path) -> None:
+    old_csv = tmp_path / "measurements.csv"
+    old_header = measure.LEGACY_CSV_COLUMNS
+    old_row_values = [
+        "2026-01-10T09:00:00+09:00",
+        "vacation",
+        "seat-a",
+        "linux",
+        "192.0.2.1",
+        "8.8.8.8",
+        "3.2",
+        "3.1",
+        "4.1",
+        "4.3",
+        "0.0",
+        "15.4",
+        "15.2",
+        "17.8",
+        "18.2",
+        "0.0",
+        "18.5",
+        "logged_in",
+        "204",
+        "-52",
+        "36",
+        "000000000001",
+        "4",
+        "",
+        "",
+    ]
+    original_text = ",".join(old_header) + "\n" + ",".join(old_row_values) + "\n"
+    old_csv.write_text(original_text, encoding="utf-8", newline="\n")
+
+    new_row = {col: "" for col in measure.CSV_COLUMNS}
+    new_row.update(
+        {
+            "timestamp": "2026-12-28T09:00:00+09:00",
+            "period": "vacation",
+            "seat": "seat-a",
+            "os": "linux",
+            "noise_dbm": "-92",
+            "snr_db": "35",
+            "channel_util_pct": "40.0",
+            "ap_station_count": "12",
+            "wifi_power_save": "off",
+        }
+    )
+    measure.append_csv_row(old_csv, new_row)
+
+    bak_path = tmp_path / "measurements.csv.bak"
+    assert bak_path.exists()
+    assert bak_path.read_text(encoding="utf-8") == original_text
+
+    with old_csv.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == measure.CSV_COLUMNS
+        rows = list(reader)
+
+    assert len(rows) == 2
+    assert rows[0]["timestamp"] == "2026-01-10T09:00:00+09:00"
+    assert rows[0]["noise_dbm"] == ""
+    assert rows[0]["snr_db"] == ""
+    assert rows[0]["channel_util_pct"] == ""
+    assert rows[0]["ap_station_count"] == ""
+    assert rows[0]["wifi_power_save"] == ""
+    assert rows[1]["timestamp"] == "2026-12-28T09:00:00+09:00"
+    assert rows[1]["noise_dbm"] == "-92"
+    assert rows[1]["channel_util_pct"] == "40.0"
+    assert rows[1]["ap_station_count"] == "12"
+    assert rows[1]["wifi_power_save"] == "off"
+
+
+def test_unknown_csv_header_fails_before_measuring_and_keeps_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bad_csv = tmp_path / "unknown.csv"
+    original_text = "timestamp,unknown_col,period\n2026-01-01T00:00:00+09:00,foo,vacation\n"
+    bad_csv.write_text(original_text, encoding="utf-8", newline="\n")
+
+    called = False
+
+    def should_not_run(**kwargs: object) -> tuple[dict[str, str], None]:
+        nonlocal called
+        called = True
+        raise AssertionError("measure_once should not be called")
+
+    monkeypatch.setattr(measure.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(measure, "measure_once", should_not_run)
+
+    rc = measure.main(["--output", str(bad_csv)])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert not called
+    assert "알 수 없는 CSV 머리글" in captured.err
+    assert bad_csv.read_text(encoding="utf-8") == original_text
+    assert not (tmp_path / "unknown.csv.bak").exists()
