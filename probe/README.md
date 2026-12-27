@@ -37,7 +37,7 @@ python3 -m pip install -r probe/requirements.txt
 
 ## 맥북(macOS)에서 첫 측정
 
-> **주의:** macOS 실기에서는 아직 실행해 확인하지 않았다. 아래 명령은 코드 구조와 macOS 명령 출력 예시를 기준으로 작성했다. 첫 실행 후 `route`, `ping`, `system_profiler` 출력 형식이 실제 macOS 버전과 맞는지 확인한다.
+> **확인 범위:** 맥북 한 대에서 실행해 게이트웨이·외부 ping, DNS, 로그인 상태, SNR, 주변 AP 개수가 기록되는 것을 확인했다. macOS 버전에 따라 명령 출력이 다를 수 있으니 첫 실행 뒤 값이 채워졌는지 본다.
 
 1. 방학 기간, 같은 자리에서 시험 측정을 1회 실행한다. 기본 ping은 대상당 20회이며, 정상 응답 시 약 20초 걸린다(전부 응답이 없으면 응답 제한 시간에 따라 최대 약 69초까지 걸릴 수 있다).
 
@@ -261,9 +261,9 @@ python3 probe/plot.py probe/data/measurements.csv --output-dir probe/output
 - **DNS 캐시 영향:** `dns_ms`는 운영체제, 공유기, 학교 DNS 서버의 캐시 상태(캐시 적중/미스)에 크게 좌우되므로, 값의 변화만으로 DNS 장애를 단정하지 않고 추세와 실패 여부를 함께 본다.
 - **주변 AP 개수 기준 차이:** `nearby_ap_count`는 운영체제와 도구마다 세는 단위가 다를 수 있다. Linux(`nmcli`, `iw`)는 보통 BSSID(라디오) 단위로 세고, macOS(`system_profiler`)는 출력 항목(SSID 묶음 또는 `<redacted>` 항목) 단위로 세므로 서로 다른 OS의 숫자를 직접 비교하지 않는다.
 - **캡티브 포털:** `http://connectivitycheck.gstatic.com/generate_204`에 204가 아닌 응답이 오면 로그인 필요(`login_required`)로 기록한다. `login_required` 행만 비교에서 제외하고, 시간 초과 등 `offline` 행은 장애 누락을 막기 위해 ping 결과로 판정하거나 게이트웨이 미탐지 시 `연결 없음`으로 따로 센다.
-- **macOS 실기 미확인:** 이 문서 작성 시점에 macOS 실기 시험은 하지 못했다. Linux 컨테이너와 모의 출력 단위 시험으로 동작을 확인했다.
+- **macOS 확인 범위:** 맥북 한 대에서 기본 측정만 확인했다. 다른 macOS 버전, 반복 측정, 속도 측정은 실기에서 확인하지 못했다.
 - **macOS 무선 혼잡 정보 한계:** macOS에서는 비권한 기본 명령(`system_profiler SPAirPortDataType`) 출력에 BSS Load(채널 사용률·접속 기기 수)와 절전 상태가 없으므로 `channel_util_pct`, `ap_station_count`, `wifi_power_save`는 빈칸으로 둔다.
-- **실제 무선 장비 미확인:** 라즈베리 파이나 노트북 등 실제 무선 장비에서는 아직 실행해 확인하지 못했다. `iw` 공식 소스(`scan.c`, `survey.c`, `ps.c`)와 공식 문서 형식에 맞춘 모의 출력 단위 시험 및 무선 장치 없는 Docker 컨테이너로만 확인했다.
+- **실제 무선 장비 미확인:** 라즈베리 파이 등 실제 Linux 무선 장비에서는 아직 실행해 확인하지 못했다. `iw` 공식 소스(`scan.c`, `survey.c`, `ps.c`)와 공식 문서 형식에 맞춘 모의 출력 단위 시험 및 무선 장치 없는 Docker 컨테이너로만 확인했다.
 - **BSS Load와 `scan dump` 한계:** AP가 BSS Load를 알리지 않거나, 드라이버의 `scan dump` 결과가 오래되었거나(60초 초과), 권한이 없으면 `channel_util_pct`, `ap_station_count`는 빈칸으로 남는다. NetworkManager를 쓰면 `nmcli`가 필요할 때 새로 스캔하므로 그 뒤에 `scan dump`를 읽는다. `systemd` 서비스로 돌릴 때는 `nmcli`에 스캔 권한이 없을 수 있으니, 첫 측정에서 두 열이 채워지는지 확인한다. 새 스캔은 채널을 옮겨 다녀 ping을 느리게 할 수 있어 ping이 끝난 뒤에만 하고, 예비 주변 AP 수 확인용 `iw ... scan`도 ping이 모두 끝난 뒤에만(권한이 있을 때만) 시도한다.
 - **잡음 값 미지원:** 무선 드라이버가 `survey dump`의 `[in use]` 채널 잡음(`noise`)을 지원하지 않거나 `0`, `-256` 같은 잘못된 값을 주면 `noise_dbm`과 `snr_db`는 빈칸으로 남는다.
 - **Linux 컨테이너 환경:** 일반 Docker 컨테이너는 무선 장치가 없으므로 무선 관련 열(`rssi_dbm`, `wifi_channel`, `bssid_hash`, `nearby_ap_count`, `noise_dbm`, `snr_db`, `channel_util_pct`, `ap_station_count`, `wifi_power_save`)은 빈칸으로 기록된다.

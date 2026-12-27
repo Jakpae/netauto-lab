@@ -4,7 +4,7 @@
 
 ## 0주차 (12/24~12/29) 환경 만들기
 
-- WSL2 확인, Containerlab 설치, FRR 이미지 받기, arista.com 가입 후 cEOS 받아서 import
+- WSL2 확인, Containerlab 설치, FRR 이미지 받기
 - 라우터 2대를 연결한 첫 랩을 띄워 ping 성공 (`labs/00-two-node`)
 - **체크포인트:** `make lab` 후 `make ping`이 성공해요.
 
@@ -16,10 +16,10 @@
 
 ## 2주차 (1/11~1/17) VLAN과 스위칭
 
-- cEOS 스위치에 VLAN 2~3개, 액세스·트렁크 포트, SVI(인터 VLAN 라우팅)
+- 리눅스 브리지 스위치에 VLAN 2개, 액세스·트렁크 포트, r1의 서브인터페이스로 인터 VLAN 라우팅
 - STP 루트 브리지 바꿔 보기, 링크 끊고 수렴 관찰
 - 링크 패킷을 Wireshark로 떠서 802.1Q 태그 확인
-- **체크포인트:** 같은 VLAN은 통하고 다른 VLAN은 SVI를 거쳐 통해요. 캡처 화면 한 장을 NOTES.md에 넣어요.
+- **체크포인트:** 같은 VLAN은 통하고 다른 VLAN은 r1을 거쳐 통해요. 캡처 결과를 NOTES.md에 넣어요.
 
 ## 3주차 (1/18~1/24) OSPF
 
@@ -44,7 +44,7 @@
 ## 6주차 (2/8~2/14) Ansible로 망 전체 구성
 
 - 장비별 변수(IP, VLAN, OSPF, BGP)를 `host_vars` YAML로 옮기기
-- Jinja2 템플릿 또는 Arista의 Ansible 리소스 모듈로 설정을 넣는 `deploy.yml`
+- Jinja2 템플릿으로 설정을 넣는 `deploy.yml`
 - 같은 플레이북을 두 번 돌려 두 번째엔 바뀌는 게 없는지(멱등성) 확인
 - **체크포인트:** 빈 랩을 새로 띄우고 `deploy.yml` 한 번으로 4주차까지의 망이 그대로 살아나요.
 
