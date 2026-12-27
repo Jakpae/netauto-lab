@@ -1,0 +1,54 @@
+name: vlan
+
+topology:
+  defaults:
+    image: quay.io/frrouting/frr:containerlab-10.7.1
+  kinds:
+    linux:
+      cmd: sleep infinity
+  nodes:
+    r1:
+      kind: frr
+      startup-config: r1/frr.conf
+      binds:
+        - r1/startup.sh:/startup.sh:ro
+      exec:
+        - sh /startup.sh
+    sw1:
+      kind: linux
+      binds:
+        - sw1/startup.sh:/startup.sh:ro
+      exec:
+        - sh /startup.sh
+    sw2:
+      kind: linux
+      binds:
+        - sw2/startup.sh:/startup.sh:ro
+      exec:
+        - sh /startup.sh
+    h1:
+      kind: linux
+      binds:
+        - h1/startup.sh:/startup.sh:ro
+      exec:
+        - sh /startup.sh
+    h2:
+      kind: linux
+      binds:
+        - h2/startup.sh:/startup.sh:ro
+      exec:
+        - sh /startup.sh
+    h3:
+      kind: linux
+      binds:
+        - h3/startup.sh:/startup.sh:ro
+      exec:
+        - sh /startup.sh
+
+  links:
+    - endpoints: ["r1:eth3", "sw1:eth1"]
+    - endpoints: ["sw1:eth2", "sw2:eth1"]
+    - endpoints: ["sw1:eth3", "sw2:eth2"]
+    - endpoints: ["sw1:eth4", "h1:eth1"]
+    - endpoints: ["sw1:eth5", "h2:eth1"]
+    - endpoints: ["sw2:eth3", "h3:eth1"]
